@@ -27,9 +27,8 @@ AudioItem {
 	*initClass {
 		all = Dictionary.new(512);
 		buffers = MultiLevelIdentityDictionary.new;
-		// A (re)booted server has no buffers, but a cached Buffer keeps its client-side
-		// numFrames, so the "numFrames nil or 0" reload check skips it and every synth
-		// reads silence ("Buffer UGen: no buffer data"). Start the cache over on boot.
+		// a rebooted server has no buffers, but cached Buffers keep numFrames and
+		// would skip the reload check: start the cache over on boot
 		Class.initClassTree(ServerBoot);
 		ServerBoot.add({ buffers = MultiLevelIdentityDictionary.new }, \all);
 		recordedMaps = MultiLevelIdentityDictionary.new;
@@ -182,30 +181,14 @@ AudioItem {
                     AudioItem.monitor(itemName, ~in, ~out, ~numChannels ? 1, userDur)
                 };
                 File.exists(path).if {
-                    // build the effect (if ~out is a thunk) BEFORE the bundle — Effect.bus
-                    // allocates a Bus, sends its own SynthDef and spawns a synth, none of
-                    // which can happen during this graph's compilation inside makeBundle.
-                    // An FxBus is resolved here too (asControlInput arms it): armed inside
-                    // the bundle, its s_new is delayed by latency while AmpSim's load_model
-                    // /u_cmd goes out at once, so the model never loads ("Node not found").
+                    // resolve ~out before makeBundle: building an Effect or arming an
+                    // FxBus can't happen inside the bundle (see Effect.bus, FxBus)
                     var outBus = (~out ? 0).value.asControlInput;
-                    // \raw latency convention — the SAME origin the tempo-follow path
-                    // now applies on every branch of prSrcOffset: a mic take is never
-                    // trimmed on disk, so its content sits t0 LATE in the file
-                    // relative to the grid the record event fired on. Compensation is a
-                    // READ-side offset, added to the user's ~start. Only takes carrying
-                    // a record-time stamp are shifted — imported / hand-placed files
-                    // have no stamp and stay at face value. t0 reads through
-                    // recordedMap, which caches, so the archive read happens once per
-                    // take; it must not build a Take (Buffer.read inside this send is
-                    // exactly the late-bundle bug that caching fixed).
-                    // prEventT0, not t0: honours sourceMapIsPhysical like the
-                    // follow path, so the two paths agree on every event.
+                    // mic takes aren't trimmed on disk: content sits t0 late in the file,
+                    // so read from ~start + t0. Unstamped (imported) takes have t0 = 0.
                     var t0 = AudioItem.prEventT0(currentEnvironment, takeNum);
                     var pan = AudioItem.ownPan(currentEnvironment);
-                    // match \audioItemTempoFollow / Server.bind / note events: default the
-                    // playback bundle to the real server latency, not a hardcoded 0.2, so
-                    // audioItems stay aligned with voices under any s.latency setting.
+                    // default to s.latency to stay aligned with voices
                     Server.default.makeBundle(
                         (~latency ? Server.default.latency) + (~lag ? 0),
                         {
@@ -327,9 +310,7 @@ AudioItem {
 		^nums.isEmpty.if { 0 } { nums.maxItem + 1 }
 	}
 
-	// latest existing take index (highest numbered file, same rule as nextTake).
-	// Playback defaults used PathName.entries.size - 1, which counts strays
-	// (.DS_Store, sidecars) and pointed past the real take.
+	// latest existing take index (highest numbered file, same rule as nextTake)
 	*latestTake { |directory|
 		^(this.nextTake(directory) - 1).max(0)
 	}
@@ -385,13 +366,10 @@ AudioItem {
 		^Take(name, takeNum)
 	}
 
-	// Correct the round trip baked into an already-recorded take. The \raw
-	// compensation reads roundTrip from the take's own record-time stamp, not from
-	// the current classvar — that is the point (a take recorded on one rig must
-	// keep playing right after the rig changes). So when roundTripLatency was WRONG
-	// at record time, the fix belongs in the stamp. Appends a new archive version
-	// with the anchors and every other recordedAgainst field carried over, and
-	// drops the in-memory cache so the next playback reloads. ^the new version id.
+	// Rewrite the round trip in a take's record stamp. Playback compensates by the
+	// stamped value, not the current roundTripLatency, so a take recorded while
+	// roundTripLatency was unmeasured or stale must be fixed here. Appends an
+	// archive version (other fields kept) and drops the cache. ^the new version id.
 	*repinRoundTrip { |name, takeNum, rt|
 		var found = TakeArchive.latestWhere(name, takeNum, { |d| TakeArchive.isStamp(d) });
 		var d, ra, v;
@@ -412,42 +390,6 @@ AudioItem {
 		^v
 	}
 
-	// Empirical grid offset of a take: seconds from file start to its first
-	// transient. Record a take whose event list fires ONE click at the record
-	// event's own beat, then AudioItem.takeOnset(\latTest) — with the \raw
-	// convention the answer IS the device round trip, so it should agree with
-	// roundTripLatency. When it doesn't, roundTripLatency is stale (buffer size or
-	// interface changed) or was measured on a path other than the real monitoring
-	// chain. thresh is a fraction of the peak inside the scanned window; keep it
-	// low so the LEADING edge is found, not the reverberant build-up.
-	*takeOnset { |name, takeNum, thresh = 0.05, window = 1, action|
-		var dir = folder +/+ name.asString;
-		var server = Server.default;
-		var path;
-		takeNum = takeNum ?? { this.latestTake(dir) };
-		path = this.takePath(dir, takeNum);
-		File.exists(path).not.if {
-			^"AudioItem.takeOnset: no file at %".format(path).warn
-		};
-		Buffer.read(server, path, 0, (window * server.sampleRate).asInteger, { |b|
-			b.loadToFloatArray(action: { |d|
-				var peak = d.abs.maxItem;
-				var idx = d.detectIndex { |x| x.abs > (peak * thresh) };
-				var t = idx !? { idx / b.numChannels / server.sampleRate };
-				t.isNil.if {
-					"AudioItem.takeOnset(%, %): nothing above % of peak % in the first % s"
-						.format(name, takeNum, thresh, peak, window).warn
-				} {
-					"AudioItem.takeOnset(%, %): % s   (peak %, round trip %)"
-						.format(name, takeNum, t.round(1e-5), peak.round(1e-5),
-							AudioItem.roundTripLatency).postln
-				};
-				b.free;
-				action.value(t);
-			})
-		})
-	}
-
 	// flac caps at 24-bit int; otherwise keep the server's float32
 	*sampleFormatFor { |format|
 		^(format.asString == "flac").if { "int24" } { "float" }
@@ -460,13 +402,8 @@ AudioItem {
 	*recordedMap { |name, takeNum|
 		^name !? {
 			var hit = recordedMaps.at(name.asSymbol, takeNum);
-			// \none is the negative cache. loadStamp deserializes EVERY .retune
-			// version of the take newest-first looking for a \recordedAgainst, so a
-			// take with a long retune history and no stamp (recorded before stamping
-			// existed, 2026-07-13) costs hundreds of ms and answers nil. Caching only
-			// the hit meant that scan re-ran on every playback — and \audioItem calls
-			// this from inside its send, which EventList.fire runs only `latency`
-			// ahead of the sound, so the bundle went out late and the take played late.
+			// \none = negative cache: a miss scans every .retune version (slow), and
+			// \audioItem calls this inside its send, latency ahead of the sound
 			(hit == \none).if { ^nil };
 			hit ?? {
 				TakeArchive.loadStamp(name, takeNum) !? { |stamp|
@@ -505,7 +442,8 @@ AudioItem {
 	   (sourceMapIncludesLatency: true — a map drawn on the waveform, i.e. in file
 	   positions), else the take's origin. `sourceMapIsPhysical:` is the old name,
 	   still read. The sealed \audioItem path uses this; the follow path gets the same
-	   answer from prResolveSourceMap. */
+	   answer from prResolveSourceMap. Cheap enough to call inside an event's send:
+	   reads through the recordedMap cache and never builds a Take. */
 	*prEventT0 { |ev, takeNum|
 		this.prMapIncludesLatency(ev).if { ^0 };
 		^this.t0(ev[\item] ?? { ev[\name] }, takeNum)
@@ -838,9 +776,8 @@ AudioItem {
 	// Ideal beat -> elapsed seconds into the source recording, for a tempo-follow
 	// event (quantize-tempomap-project.md §9b). The CLOCK comes from
 	// prResolveSourceMap — this only reads it. The take's frame origin (t0) is
-	// applied uniformly inside the returned closure unless the map includes the
-	// latency, so every consumer (tempoFollowActions' endSec, fromSec and its in-loop
-	// sourceBFull; the env twin) inherits it with no call-site edit. fromBeat: shifts
+	// applied inside the returned closure unless the map includes the latency, so
+	// every consumer inherits it. fromBeat: shifts
 	// the source's beat axis so source beat fromBeat sounds at when: (b0) — trim and
 	// rebase, as MIDI's player.fromBeat. prSrcEndBeat is the exact inverse.
 	// fromBeat: (take beats, from the map's origin) in the resolved map's beats
@@ -985,9 +922,7 @@ AudioItem {
 		// reaches the file end (avoids inverting the tempoMap to find the last beat).
 		lastBeat = ev[\dur].notNil.if { b0 + ev[\dur] } { inf };
 
-		// Loop-invariant / carried values: wallAt.(from) is fixed, and each iteration's
-		// (sourceA, wallA) is the previous one's (sourceBFull, wallB) — recomputing them
-		// tripled the beatToWall cost of this loop.
+		// carried: each iteration's (sourceA, wallA) is the previous (sourceBFull, wallB)
 		// wallFrom = the real wall time of list beat `from` (set above, before any
 		// align blend), so delays stay relative to where the list actually is
 		srcCarry  = fromSec; // == startSec + srcOffset.(fromBeat)
@@ -1375,7 +1310,7 @@ AudioItem {
 		//takes version
 		ret.directory = folder +/+ name;
 		File.exists(ret.directory).if{
-			// one past the highest numbered take (entries.size counted strays)
+			// one past the highest numbered take
 			ret.takes = AudioItem.nextTake(ret.directory);
 		} {
 			File.mkdir(ret.directory);
@@ -1480,9 +1415,7 @@ Take : AudioItem {
         var newTake = super.newCopyArgs;
 		var directory = folder +/+ name;
         newTake.name = name; newTake.num = num;   // store identity (needed by .retune)
-		// multi-key at: buffers[name][num] threw whenever `name` had no entry yet
-		// (the outer [] returns nil, and nil[num] is not a message) — i.e. every
-		// Take() in a fresh session, before anything had cached a buffer.
+		// multi-key at:, not buffers[name][num] (nil when name has no entry yet)
         newTake.buffer = AudioItem.buffers.at(name.asSymbol, num) ?? {
 			 AudioItem.buffers.put(name.asSymbol, num, Buffer.read(Server.default, AudioItem.takePath(directory, num)));
 			 AudioItem.buffers.at(name.asSymbol, num)
@@ -1539,11 +1472,9 @@ Take : AudioItem {
 	t0 { ^AudioItem.t0(this.name, num) }
 	// Cached note starts (file seconds) for stretchMode: \notes; see AudioItem.noteStarts.
 	noteStarts { |method = \transients| ^AudioItem.noteStarts(this.name, num, method) }
-	// Correct it. Needed when AudioItem.roundTripLatency was wrong (unmeasured, or
-	// stale after a buffer-size/interface change) at the moment this take was cut:
-	// the stamp froze that value, and the stamp is what playback reads. Appends a
-	// new archive version, anchors untouched; ^the version id.
-	//   Take(\pf_260825_110649, 0).setRoundTripLatency(0.0514)
+	// see AudioItem.repinRoundTrip. After re-measuring the rig:
+	//   AudioInterface.current.measure;
+	//   Take(\pf_260825_110649, 0).setRoundTripLatency(AudioInterface.current.roundTrip)
 	setRoundTripLatency { |rt|
 		^AudioItem.repinRoundTrip(this.name, num, rt)
 	}

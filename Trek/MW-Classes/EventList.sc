@@ -97,29 +97,38 @@ EventList {
 
 	*at { |name| ^all[name] }
 
-	/* Load the file that builds a list unless it is already built:
-	     EventList.load(\groove).tempoMap        // loads loadDir/groove.scd if needed
+	/* Load the block or file that builds a list unless it is already built:
+	     EventList.load(\groove).tempoMap        // org block, else loadDir/groove.scd
 	     EventList.load(\groove, "~/x/g.scd")     // explicit file
 	     EventList.load([\BflatFsharp, \groove], "~/x/dir")  // a directory: dir/name.scd
-	   A file is reloaded when the named list is empty, or when any other list that
-	   file built has since emptied; force: true reloads regardless. MyFree runs once
-	   afterwards if anything loaded (the files tend to play on load). Answers the
-	   EventList, or an Array of them for an Array of names. */
+	   With no path, the org block whose heading's :SC_DEFINES: drawer holds
+	   el:name runs first (Origin.loadBlock: read from disk, no tangle); the
+	   loadDir file is the fallback for lists not yet migrated. A list is reloaded
+	   when it is empty, or when any other list its file built has since emptied;
+	   force: true reloads regardless. MyFree runs once afterwards if anything
+	   loaded (the files tend to play on load). Answers the EventList, or an Array
+	   of them for an Array of names. */
 	*load { |names, path, force = false|
 		var single = names.isKindOf(Symbol);
 		var loaded = false;
 		var lists = names.asArray.collect { |n|
 			var file = this.prLoadPath(n, path);
 			this.prNeedsLoad(n, file, force).if {
-				File.exists(file).if {
+				case
+				{ path.isNil and: { Origin.loadBlock(\el, n) } } {
+					loaded = true;
+					(all[n].isNil or: { all[n].events.isEmpty }).if {
+						"EventList.load: org block for \\% ran but it is still empty".format(n).warn
+					}
+				}
+				{ File.exists(file) } {
 					file.load;
 					loaded = true;
 					this.prNeedsLoad(n, file).if {
 						"EventList.load: % ran but \\% is still empty".format(file, n).warn
 					}
-				} {
-					"EventList.load: no file % for \\%".format(file, n).warn
 				}
+				{ "EventList.load: no org drawer or file % for \\%".format(file, n).warn }
 			};
 			this.new(n)
 		};

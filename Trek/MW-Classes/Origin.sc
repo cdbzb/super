@@ -31,13 +31,16 @@
 */
 Origin {
 	classvar <all, <context, <>notify = true;
-	classvar prevPre, preFunc;
+	classvar prevPre, preFunc, orgFiles, rgPath;
 	var <kind, <name, <path, <line, <object;
 
 	*initClass {
 		all = IdentityDictionary.new;
 		preFunc = { |code, interp|
-			Origin.prRead(code);
+			/* compileFile (every .load) runs the preProcessor too. Only a top-level
+			   send passes the interpreter's own cmdLine object; a loaded file's
+			   text must not reset the context of the block that loaded it. */
+			(code === interp.cmdLine).if { Origin.prRead(code) };
 			prevPre.notNil.if { prevPre.value(code, interp) } { code }
 		};
 		StartUp.add { Origin.install };
@@ -84,6 +87,9 @@ Origin {
 	*stamp { |obj, kind, name|
 		var loc, o, d;
 		name.isNil.if { ^nil };
+		/* generated names (EventList(UniqueID.next.asSymbol)) differ every run:
+		   recording them would grow the drawer by one token per send */
+		name.asString.every(_.isDecDigit).if { ^nil };
 		loc = this.here;
 		loc.isNil.if { ^nil };
 		o = super.new.prInit(kind.asSymbol, name.asSymbol, loc[0], loc[1], obj);
@@ -150,6 +156,154 @@ Origin {
 	   counts as "this send", while a .load'ed .scd does not. */
 	*prSameFile { |a, b|
 		^(a == b) or: { PathName(a).fileName == PathName(b).fileName }
+	}
+
+	/* ------------------------------------------------------------ org blocks
+
+	   Running a definition straight from org (no tangle). The drawer holding
+	   kind:name is found on DISK with rg, over orgFiles (keep in step with
+	   nvim's org_refile_targets: a song refiled anywhere is still found). The
+	   block run is the first supercollider src block under that heading that
+	   mentions \name or 'name', else its first supercollider block; the whole
+	   body runs, as a tangled file would. Disk, not nvim's buffer: unsaved
+	   edits to org.org are not seen. */
+
+	*orgFiles {
+		^orgFiles ?? { orgFiles = [
+			"~/home/org_roam_files/*.org", "~/home/org_roam_files/office/*.org"
+		] }
+	}
+	*orgFiles_ { |patterns| orgFiles = patterns }
+
+	*rgPath {
+		^rgPath ?? {
+			rgPath = ["/opt/homebrew/bin/rg", "/usr/local/bin/rg"].detect { |p| File.exists(p) } ? "rg"
+		}
+	}
+
+	*prOrgFileList {
+		^this.orgFiles.collect { |p| p.standardizePath.pathMatch }.flatten
+			.reject { |f| f.contains("archive") }
+	}
+
+	/* Drawer lines holding kind:name: Array of (path:, line:) (line 1-based) */
+	*findDrawers { |kind, name|
+		var files = this.prOrgFileList, rx, out;
+		files.isEmpty.if { ^[] };
+		rx = ":SC_DEFINES:.*[ \\t]%:%([ \\t]|$)".format(kind, name);
+		out = "% --no-heading --with-filename -n --no-messages -e % %".format(
+			this.rgPath.shellQuote, rx.shellQuote,
+			files.collect(_.shellQuote).join(" ")).unixCmdGetStdOut;
+		^out.split($\n).reject(_.isEmpty).collect { |l|
+			var parts = l.split($:);
+			(path: parts[0], line: parts[1].asInteger)
+		}
+	}
+
+	/* The block to run for kind:name: (path:, line: first body line, code:,
+	   heading:), or nil. Several drawers: warns and takes the first. */
+	*findBlock { |kind, name|
+		var hits = this.findDrawers(kind, name), hit, lines;
+		hits.isEmpty.if { ^nil };
+		(hits.size > 1).if {
+			"Origin: %:% in % drawers, using the first: %".format(kind, name, hits.size,
+				hits.collect { |h| "%:%".format(h[\path], h[\line]) }.join(", ")).warn
+		};
+		hit = hits[0];
+		lines = File.readAllString(hit[\path]).split($\n);
+		^this.prBlockUnder(lines, hit[\line] - 1, name.asString) !? { |b|
+			b.put(\path, hit[\path])
+		}
+	}
+
+	/* Run kind:name's org block with its org location as the context, so the
+	   objects it builds are stamped there. Answers true when a block ran. */
+	*loadBlock { |kind, name|
+		var b = this.findBlock(kind, name), func;
+		b.isNil.if { ^false };
+		func = b[\code].compile;
+		func.isNil.if {
+			"Origin: %:% block at %:% does not compile (error lines count from that line)"
+				.format(kind, name, b[\path], b[\line]).warn;
+			^false
+		};
+		this.within(b[\path], b[\line], func);
+		^true
+	}
+
+	/* Evaluate func as if sent from path:line: stamps land there; the previous
+	   context and nowExecutingPath come back afterwards (nested loads). */
+	*within { |path, line, func|
+		var prevCtx = context, prevExec = thisProcess.nowExecutingPath;
+		context = (path: path.standardizePath, line: line,
+			thread: thisThread, seconds: thisThread.seconds);
+		thisProcess.nowExecutingPath = path.standardizePath;
+		^func.protect {
+			context = prevCtx;
+			thisProcess.nowExecutingPath = prevExec
+		}
+	}
+
+	/* lines: 0-based Array of Strings; d: 0-based drawer line */
+	*prBlockUnder { |lines, d, name|
+		var h = d, level, i, stars, t, low, start, body, blocks = List[], pick;
+		while { (h >= 0) and: { this.prStars(lines[h]).isNil } } { h = h - 1 };
+		level = (h >= 0).if { this.prStars(lines[h]) } { 0 };
+		i = d + 1;
+		while {
+			(i < lines.size) and: { stars = this.prStars(lines[i]); stars.isNil or: { stars > level } }
+		} {
+			t = lines[i];
+			low = this.prTrimLeft(t).toLower;
+			body.isNil.if {
+				(low.beginsWith("#+begin_src") and: { this.prIsSC(low) }).if {
+					start = i + 2; body = List[]   // 1-based first body line
+				}
+			} {
+				low.beginsWith("#+end_src").if {
+					blocks.add((line: start, code: body.join("\n"),
+						mentions: body.any { |l| this.prMentions(l, name) }));
+					body = nil
+				} {
+					body.add(t)
+				}
+			};
+			i = i + 1
+		};
+		pick = blocks.detect { |b| b[\mentions] } ?? { blocks.first };
+		^pick !? { (line: pick[\line], code: pick[\code],
+			heading: (h >= 0).if { lines[h] }) }
+	}
+
+	*prStars { |str|
+		var n = 0;
+		while { (n < str.size) and: { str[n] == $* } } { n = n + 1 };
+		^((n > 0) and: { str.size > n } and: { str[n] == Char.space }).if { n }
+	}
+
+	*prTrimLeft { |str|
+		var n = 0;
+		while { (n < str.size) and: { str[n].isSpace } } { n = n + 1 };
+		^str.copyToEnd(n)
+	}
+
+	*prIsSC { |lowLine|
+		var lang = lowLine.copyToEnd(11).split($ ).reject(_.isEmpty).first;
+		^#["supercollider", "sclang", "sc"].includesEqual(lang)
+	}
+
+	/* line mentions \name or 'name' (not in a // comment line) */
+	*prMentions { |line, name|
+		var i, after, sym = "\\" ++ name;
+		this.prTrimLeft(line).beginsWith("//").if { ^false };
+		line.contains("'" ++ name ++ "'").if { ^true };
+		i = line.find(sym);
+		while { i.notNil } {
+			after = line[i + sym.size];
+			(after.isNil or: { (after.isAlphaNum or: { after == $_ }).not }).if { ^true };
+			i = line.find(sym, offset: i + 1)
+		};
+		^false
 	}
 
 	*prLua { |fn, args|

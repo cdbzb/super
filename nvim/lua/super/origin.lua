@@ -6,9 +6,10 @@
 --    token ("el:groove", "mk:harp") is added to the enclosing heading's
 --    :SC_DEFINES: property, creating the drawer if needed. Edits go through the
 --    buffer (org.org is usually open and unsaved) and are left unsaved.
--- 3. goto_name()/open(): find the drawer holding a token (loaded buffers first,
---    rg on disk for the rest) and jump into that heading's block. The drawer
---    moves with refiles, so stored line numbers are only a fallback.
+-- 3. open_name(): the single lookup path for <localleader>ed and Origin:open.
+--    Finds the drawer holding a token (loaded buffers first, rg over the refile
+--    targets for the rest) and jumps into that heading's block. The drawer moves
+--    with refiles, so SC's stored line and the regex search are only fallbacks.
 local M = {}
 
 M.prop = 'SC_DEFINES'
@@ -238,17 +239,28 @@ function M.goto_token(token)
   return true
 end
 
-function M.goto_name(name) return M.goto_token('*:' .. name) end
+-- The one lookup path. Both entry points come here:
+--   <localleader>ed  -> eventlist_jump.goto_definition -> open_name(name)
+--   Origin:open (SC) -> M.open                         -> open_name(name, kind, hint)
+-- Order: :SC_DEFINES: drawer; then hint {path=, lnum=} (SC's recorded location);
+-- then, for EventLists (kind nil or 'el'), eventlist_jump's regex definition search.
+function M.open_name(name, kind, hint)
+  if M.goto_token((kind or '*') .. ':' .. name) then return true end
+  if hint and hint.path and hint.path ~= '' and vim.fn.filereadable(hint.path) == 1 then
+    jump(hint.path, math.max(hint.lnum or 1, 1))
+    return true
+  end
+  if (kind == nil or kind == 'el') and require('super.eventlist_jump').regex_definition(name) then
+    return true
+  end
+  vim.notify('Origin: nothing found for ' .. (kind or '*') .. ':' .. name, vim.log.levels.WARN)
+  return false
+end
 
--- Called from sclang (Origin:open). Drawer first, recorded path:line second.
-function M.open(path, lnum, token, _name)
+-- Called from sclang (Origin:open via SCNvim.luaeval).
+function M.open(path, lnum, token, name)
   vim.schedule(function()
-    if M.goto_token(token) then return end
-    if path and path ~= '' and vim.fn.filereadable(path) == 1 then
-      jump(path, math.max(lnum or 1, 1))
-    else
-      vim.notify('Origin: no drawer or file for ' .. token, vim.log.levels.WARN)
-    end
+    M.open_name(name, token:match('^(.-):'), { path = path, lnum = lnum })
   end)
 end
 

@@ -18,8 +18,12 @@
  Each stamp that has a line (an org send) is reported to nvim (nvim/lua/super/origin.lua),
  which adds "kind:name" to the enclosing heading's :SC_DEFINES: property. The
  drawer, not the stored line, is the durable anchor: lines drift with edits and
- refiles, so open asks nvim to find the drawer first and uses path:line only as
- a fallback.
+ refiles.
+
+ Opening is nvim's job: open calls origin.lua's M.open, which hands off to
+ M.open_name, the same lookup <localleader>ed uses (drawer, then this Origin's
+ path:line, then the EventList regex search). Every call into nvim goes through
+ *prLua, whose first argument names the origin.lua function.
 
    Origin(\groove)              // first Origin named \groove, any kind
    Origin(\groove, \el).open    // jump to its block in nvim

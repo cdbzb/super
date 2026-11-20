@@ -158,21 +158,24 @@ local function jump(h)
   vim.cmd('normal! zvzz^')
 end
 
+-- <localleader>ed: hand the name to super/origin.lua's open_name, which owns the
+-- lookup order (drawer, then regex_definition below).
 function M.goto_definition()
   local name = M.name_under_cursor()
   if not name then
     vim.notify('No EventList name under cursor', vim.log.levels.WARN)
     return
   end
-  -- an :SC_DEFINES: drawer (super/origin.lua) is authoritative when present
-  if require('super.origin').goto_name(name) then return end
+  require('super.origin').open_name(name)
+end
+
+-- Regex search for the line that builds EventList \name. Jumps (or offers a
+-- picker) and answers true; answers false when nothing mentions the name.
+function M.regex_definition(name)
   local hits = collect(name)
   local best = -1
   for _, h in ipairs(hits) do best = math.max(best, h.score) end
-  if best < 0 then
-    vim.notify('No EventList(\\' .. name .. ') found', vim.log.levels.WARN)
-    return
-  end
+  if best < 0 then return false end
   local keep = {}
   for _, h in ipairs(hits) do
     if h.score == best then keep[#keep + 1] = h end
@@ -196,12 +199,12 @@ function M.goto_definition()
   if best == 0 then
     vim.notify('No definition of \\' .. name .. ' found; showing references', vim.log.levels.INFO)
   end
-  if #keep == 1 then return jump(keep[1]) end
+  if #keep == 1 then jump(keep[1]) return true end
   local top = keep[1]
   if top.filename == cur and top.lnum <= here then
     local bstart = vim.fn.search([[\c^\s*#+begin_src]], 'bnW')
     local bend = vim.fn.search([[\c^\s*#+end_src]], 'bnW')
-    if bstart > 0 and bstart > bend and top.lnum > bstart then return jump(top) end
+    if bstart > 0 and bstart > bend and top.lnum > bstart then jump(top) return true end
   end
   vim.ui.select(keep, {
     prompt = 'EventList \\' .. name,
@@ -209,6 +212,7 @@ function M.goto_definition()
       return string.format('%s:%d  %s', vim.fn.fnamemodify(h.filename, ':t'), h.lnum, h.text)
     end,
   }, function(h) if h then jump(h) end end)
+  return true
 end
 
 -- Ask the live sclang for EventList(\name).names and show them.

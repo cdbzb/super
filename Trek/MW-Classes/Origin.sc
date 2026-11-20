@@ -1,0 +1,168 @@
+/*
+ Origin: where a named object was built, recorded as kind + name -> file + line.
+
+ A constructor that claims a name calls Origin.stamp(obj, \el, name). The location
+ comes from the code being interpreted:
+   - an org-aware send from nvim (nvim/lua/super/scnvim_org.lua) ends its last line with
+     "// @origin <path>:<line>". The interpreter preProcessor installed here reads
+     it into Origin.context before the code compiles;
+   - otherwise (a .load'ed file, a send without the marker) it falls back to
+     thisProcess.nowExecutingPath, with no line.
+ A file .load'ed from inside a marked send has its own nowExecutingPath, which
+ wins over the send's context: the object was built in that file.
+
+ The context is good only for the interpreter entry that read it (same main-thread
+ logical time), so a MIDI/OSC callback or a routine running later is never
+ attributed to the last block sent.
+
+ Each stamp that has a line (an org send) is reported to nvim (nvim/lua/super/origin.lua),
+ which adds "kind:name" to the enclosing heading's :SC_DEFINES: property. The
+ drawer, not the stored line, is the durable anchor: lines drift with edits and
+ refiles, so open asks nvim to find the drawer first and uses path:line only as
+ a fallback.
+
+   Origin(\groove)              // first Origin named \groove, any kind
+   Origin(\groove, \el).open    // jump to its block in nvim
+   Origin.all[\el].keys         // every EventList with a known origin
+*/
+Origin {
+	classvar <all, <context, <>notify = true;
+	classvar prevPre, preFunc;
+	var <kind, <name, <path, <line, <object;
+
+	*initClass {
+		all = IdentityDictionary.new;
+		preFunc = { |code, interp|
+			Origin.prRead(code);
+			prevPre.notNil.if { prevPre.value(code, interp) } { code }
+		};
+		StartUp.add { Origin.install };
+	}
+
+	/* Install the preProcessor, chaining whatever was already there (Steno,
+	   AlgaLib). Safe to call again after another quark replaced it. */
+	*install {
+		var interp = thisProcess.interpreter;
+		(interp.preProcessor !== preFunc).if {
+			prevPre = interp.preProcessor;
+			interp.preProcessor = preFunc
+		}
+	}
+
+	*new { |name, kind|
+		^kind.notNil.if { this.at(kind, name) } { this.named(name).first }
+	}
+
+	*at { |kind, name|
+		var d = all[kind.asSymbol];
+		^d !? { d[name.asSymbol] }
+	}
+
+	/* every Origin for name, any kind */
+	*named { |name|
+		name = name.asSymbol;
+		^all.values.collect { |d| d[name] }.reject(_.isNil)
+	}
+
+	/* [path, line] of the code running now (line nil when unknown), or nil */
+	*here {
+		var exec = thisProcess.nowExecutingPath;
+		var ctx = this.prLiveContext;
+		exec = exec !? { exec.standardizePath };
+		ctx.isNil.if { ^exec !? { [exec, nil] } };
+		^(exec.isNil or: { this.prSameFile(exec, ctx[\path]) }).if {
+			[ctx[\path], ctx[\line]]
+		} {
+			[exec, nil]
+		}
+	}
+
+	*stamp { |obj, kind, name|
+		var loc, o, d;
+		name.isNil.if { ^nil };
+		loc = this.here;
+		loc.isNil.if { ^nil };
+		o = super.new.prInit(kind.asSymbol, name.asSymbol, loc[0], loc[1], obj);
+		d = all[o.kind];
+		d.isNil.if { d = IdentityDictionary.new; all[o.kind] = d };
+		d[o.name] = o;
+		(notify and: { o.line.notNil }).if { o.prNotifyStamped };
+		^o
+	}
+
+	token { ^"%:%".format(kind, name) }
+
+	open {
+		this.class.prLua("open", [path, line ? 0, this.token, name.asString])
+	}
+
+	printOn { |stream|
+		stream << "Origin(" << this.token << ", " << path;
+		line !? { stream << ":" << line };
+		stream << ")"
+	}
+
+	prInit { |aKind, aName, aPath, aLine, anObject|
+		kind = aKind; name = aName; path = aPath; line = aLine; object = anObject
+	}
+
+	prNotifyStamped {
+		this.class.prLua("stamped", [path, line, this.token])
+	}
+
+	/* Parse a trailing "// @origin <path>:<line>" marker. Every marked or unmarked
+	   cmdLine resets the context, so a stale one never outlives its send. */
+	*prRead { |code|
+		var i, spec, colon, ln;
+		context = nil;
+		code.isString.not.if { ^this };
+		i = code.findBackwards("// @origin ");
+		i.isNil.if { ^this };
+		spec = code.copyToEnd(i + 11);
+		while { spec.size > 0 and: { spec.last.isSpace } } { spec = spec.drop(-1) };
+		colon = spec.findBackwards(":");
+		colon.isNil.if { ^this };
+		ln = spec.copyToEnd(colon + 1);
+		(ln.size > 0 and: { ln.every(_.isDecDigit) }).if {
+			context = (
+				path: spec.copyFromStart(colon - 1).standardizePath,
+				line: ln.asInteger,
+				thread: thisThread,
+				seconds: thisThread.seconds
+			)
+		}
+	}
+
+	*prLiveContext {
+		^context !? {
+			((thisThread === context[\thread]) and: { thisThread.seconds == context[\seconds] }).if {
+				context
+			}
+		}
+	}
+
+	/* nowExecutingPath during an org send is the org buffer's own path (scnvim's
+	   Document); compare loosely so a different spelling of the same file still
+	   counts as "this send", while a .load'ed .scd does not. */
+	*prSameFile { |a, b|
+		^(a == b) or: { PathName(a).fileName == PathName(b).fileName }
+	}
+
+	*prLua { |fn, args|
+		var nv = \SCNvim.asClass;
+		nv.isNil.if { ^"Origin: SCNvim not available".warn };
+		nv.luaeval("require('super.origin').%(%)".format(fn,
+			args.collect { |a| a.isString.if { a.asCompileString } { a.asString } }.join(", ")))
+	}
+}
+
+/* Per-kind accessors. The Origin.stamp calls themselves stay in each class's
+   constructor path (EventList:prStampSource, MicroKeys *new): overriding those
+   from here would be an extension overwrite. */
++ EventList {
+	origin { ^Origin.at(\el, name) }
+}
+
++ MicroKeys {
+	origin { ^Origin.at(\mk, name) }
+}

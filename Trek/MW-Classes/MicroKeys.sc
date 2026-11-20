@@ -226,11 +226,15 @@ MicroKeys {
 				sig = this.prConfigHash(func ? name, params);
 				(sig != cached.configHash).if {
 					cached.prReconfigure(func ? name, params, sig)
-				}
+				};
+				/* a call carrying a configuration is a (re)definition */
+				Origin.stamp(cached, \mk, name)
 			};
 			^cached
 		};
-		^super.new.init(name, func, params, species)
+		cached = super.new.init(name, func, params, species);
+		Origin.stamp(cached, \mk, name);
+		^cached
 	}
 	/*
 	 A params value reaches us either as an Event — (rel: 0) — or already as a flat

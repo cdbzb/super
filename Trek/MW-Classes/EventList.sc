@@ -3006,6 +3006,11 @@ EventList {
 		var path = thisProcess.nowExecutingPath;
 		(path.notNil and: { claim or: { sourcePath.isNil } }).if {
 			sourcePath = path.standardizePath
+		};
+		/* Same claim rule for Origin, which also sees org sends (no
+		   nowExecutingPath) through the send's @origin marker. */
+		(name.notNil and: { claim or: { Origin.at(\el, name).isNil } }).if {
+			Origin.stamp(this, \el, name)
 		}
 	}
 

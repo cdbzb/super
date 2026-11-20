@@ -58,6 +58,10 @@ All in `/Users/michael/Library/Application Support/SuperCollider/downloaded-quar
 - `\cyc` event type: plays a song by key; `\cycs` sequences multiple songs
 - `extra:` function on events — called during playback by `stringEventType.scd` line 76 (`~extra !? _.()`)
 
+## nvim modules for this project
+- `nvim/lua/super/*.lua` — `require('super.X')`: `scnvim_org` (org-aware send + `// @origin` marker), `eventlist_jump`, `origin` (nvim side of `Trek/MW-Classes/Origin.sc`), `ampsim_picker`
+- Loaded by `~/.config/nvim/lua/config.lua` via `package.path` (lazy.nvim resets rtp); skipped when `~/tank/super/nvim` is absent
+
 ## Running SuperCollider code
 
 - sclang: `/Applications/SuperCollider.app/Contents/MacOS/sclang`

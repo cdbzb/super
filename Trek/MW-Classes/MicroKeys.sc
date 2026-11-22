@@ -166,10 +166,14 @@ MicroKeys {
         });
         all = Dictionary(256)
 	}
-	*newFrom { |mk itemName|
+	/* A named copy of mk. stamp: false for throwaway copies (MIDIItem's per-play
+	   copy, named with a UniqueID): Origin would otherwise record a fresh
+	   mk:harp1010 in the sending block's drawer on every send. */
+	*newFrom { |mk itemName stamp = true|
 		var newName = mk ++ itemName => _.asSymbol;
 		var new, old, func ;
 		all[newName].notNil.if {
+			stamp.if { Origin.stamp(all[newName], \mk, newName) };
 			^all[newName]
 		} { 
 			old = MicroKeys(mk);
@@ -193,6 +197,7 @@ MicroKeys {
 				(mk: newName).use{ SynthDef(newName, func).add.name };
 				new.synth_(newName);
 			};
+			stamp.if { Origin.stamp(new, \mk, newName) };
 			^new
 		}  
 	}
@@ -233,7 +238,10 @@ MicroKeys {
 			^cached
 		};
 		cached = super.new.init(name, func, params, species);
-		Origin.stamp(cached, \mk, name);
+		/* Only a call that says what the MicroKeys is defines it. A bare
+		   MicroKeys(\default).monitor builds one with defaults when it is not
+		   cached yet, but defines nothing in the block that happens to run it. */
+		(func ? params).notNil.if { Origin.stamp(cached, \mk, name) };
 		^cached
 	}
 	/*

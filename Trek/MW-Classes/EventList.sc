@@ -95,6 +95,15 @@ EventList {
 		^instance
 	}
 
+	/* A list nobody looks up by name (a nested part built inline). It gets a
+	   private voice namespace (voiceKey) but is not put in `all`, so
+	   EventList(\x), *load and Origin never see it, and repeated sends don't
+	   pile up registry entries.
+	     eventList: EventList.anon.use { |e| e.addItem(0, ...) } */
+	*anon { |defaultType|
+		^super.new.init(defaultType, ("anon" ++ UniqueID.next).asSymbol)
+	}
+
 	*at { |name| ^all[name] }
 
 	/* Load the block or file that builds a list unless it is already built:
@@ -3017,8 +3026,10 @@ EventList {
 			sourcePath = path.standardizePath
 		};
 		/* Same claim rule for Origin, which also sees org sends (no
-		   nowExecutingPath) through the send's @origin marker. */
-		(name.notNil and: { claim or: { Origin.at(\el, name).isNil } }).if {
+		   nowExecutingPath) through the send's @origin marker. Only registered
+		   lists: an *anon list has a name but cannot be looked up by it. */
+		(name.notNil and: { all[name] === this }
+			and: { claim or: { Origin.at(\el, name).isNil } }).if {
 			Origin.stamp(this, \el, name)
 		}
 	}

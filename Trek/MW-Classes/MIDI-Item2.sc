@@ -1690,7 +1690,7 @@ MIDIItemPlayer : AbstractMidiEvents { //class to filter and play MIDIItems
 			overdub.if { 
 				mk = MicroKeys(mk) 
 			} {
-				mk = MicroKeys.newFrom(mk, UniqueID.next) 
+				mk = MicroKeys.newFrom(mk, UniqueID.next, false)
 			}
 		};
 		// (mk.size > 1).if { 'play first'.postln; mk.do(this.play() };

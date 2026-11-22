@@ -87,9 +87,6 @@ Origin {
 	*stamp { |obj, kind, name|
 		var loc, o, d;
 		name.isNil.if { ^nil };
-		/* generated names (EventList(UniqueID.next.asSymbol)) differ every run:
-		   recording them would grow the drawer by one token per send */
-		name.asString.every(_.isDecDigit).if { ^nil };
 		loc = this.here;
 		loc.isNil.if { ^nil };
 		o = super.new.prInit(kind.asSymbol, name.asSymbol, loc[0], loc[1], obj);

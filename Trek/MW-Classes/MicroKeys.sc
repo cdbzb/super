@@ -168,12 +168,12 @@ MicroKeys {
 	}
 	/* A named copy of mk. stamp: false for throwaway copies (MIDIItem's per-play
 	   copy, named with a UniqueID): Origin would otherwise record a fresh
-	   mk:harp1010 in the sending block's drawer on every send. */
+	   MicroKeys:harp1010 in the sending block's drawer on every send. */
 	*newFrom { |mk itemName stamp = true|
 		var newName = mk ++ itemName => _.asSymbol;
 		var new, old, func ;
 		all[newName].notNil.if {
-			stamp.if { Origin.stamp(all[newName], \mk, newName) };
+			stamp.if { Origin.stamp(all[newName], \MicroKeys, newName) };
 			^all[newName]
 		} { 
 			old = MicroKeys(mk);
@@ -197,7 +197,7 @@ MicroKeys {
 				(mk: newName).use{ SynthDef(newName, func).add.name };
 				new.synth_(newName);
 			};
-			stamp.if { Origin.stamp(new, \mk, newName) };
+			stamp.if { Origin.stamp(new, \MicroKeys, newName) };
 			^new
 		}  
 	}
@@ -233,7 +233,7 @@ MicroKeys {
 					cached.prReconfigure(func ? name, params, sig)
 				};
 				/* a call carrying a configuration is a (re)definition */
-				Origin.stamp(cached, \mk, name)
+				Origin.stamp(cached, \MicroKeys, name)
 			};
 			^cached
 		};
@@ -241,7 +241,7 @@ MicroKeys {
 		/* Only a call that says what the MicroKeys is defines it. A bare
 		   MicroKeys(\default).monitor builds one with defaults when it is not
 		   cached yet, but defines nothing in the block that happens to run it. */
-		(func ? params).notNil.if { Origin.stamp(cached, \mk, name) };
+		(func ? params).notNil.if { Origin.stamp(cached, \MicroKeys, name) };
 		^cached
 	}
 	/*

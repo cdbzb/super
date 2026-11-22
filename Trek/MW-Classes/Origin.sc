@@ -1,7 +1,8 @@
 /*
  Origin: where a named object was built, recorded as kind + name -> file + line.
 
- A constructor that claims a name calls Origin.stamp(obj, \el, name). The location
+ A constructor that claims a name calls Origin.stamp(obj, \EventList, name)
+ (the kind is the class name that owns the namespace, see Block.sc *blockClass). The location
  comes from the code being interpreted:
    - an org-aware send from nvim (nvim/lua/super/scnvim_org.lua) ends its last line with
      "// @origin <path>:<line>". The interpreter preProcessor installed here reads
@@ -26,8 +27,8 @@
  *prLua, whose first argument names the origin.lua function.
 
    Origin(\groove)              // first Origin named \groove, any kind
-   Origin(\groove, \el).open    // jump to its block in nvim
-   Origin.all[\el].keys         // every EventList with a known origin
+   Origin(\groove, \EventList).open    // jump to its block in nvim
+   Origin.all[\EventList].keys         // every EventList with a known origin
 */
 Origin {
 	classvar <all, <context, <>notify = true;
@@ -307,7 +308,14 @@ Origin {
 		var nv = \SCNvim.asClass;
 		nv.isNil.if { ^"Origin: SCNvim not available".warn };
 		nv.luaeval("require('super.origin').%(%)".format(fn,
-			args.collect { |a| a.isString.if { a.asCompileString } { a.asString } }.join(", ")))
+			args.collect { |a|
+				/* control characters: a raw newline ends the Lua string literal, and
+				   SCNvim.sendJSON passes tabs through raw, which nvim's JSON decoder
+				   rejects (E474). Send them as Lua escapes. */
+				a.isString.if {
+					a.asCompileString.replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")
+				} { a.asString }
+			}.join(", ")))
 	}
 }
 
@@ -315,9 +323,9 @@ Origin {
    constructor path (EventList:prStampSource, MicroKeys *new): overriding those
    from here would be an extension overwrite. */
 + EventList {
-	origin { ^Origin.at(\el, name) }
+	origin { ^Origin.at(\EventList, name) }
 }
 
 + MicroKeys {
-	origin { ^Origin.at(\mk, name) }
+	origin { ^Origin.at(\MicroKeys, name) }
 }

@@ -111,7 +111,7 @@ EventList {
 	     EventList.load(\groove, "~/x/g.scd")     // explicit file
 	     EventList.load([\BflatFsharp, \groove], "~/x/dir")  // a directory: dir/name.scd
 	   With no path, the org block whose heading's :SC_DEFINES: drawer holds
-	   el:name runs first (Origin.loadBlock: read from disk, no tangle); the
+	   EventList:name runs first (Origin.loadBlock: read from disk, no tangle); the
 	   loadDir file is the fallback for lists not yet migrated. A list is reloaded
 	   when it is empty, or when any other list its file built has since emptied;
 	   force: true reloads regardless. MyFree runs once afterwards if anything
@@ -124,7 +124,7 @@ EventList {
 			var file = this.prLoadPath(n, path);
 			this.prNeedsLoad(n, file, force).if {
 				case
-				{ path.isNil and: { Origin.loadBlock(\el, n) } } {
+				{ path.isNil and: { Origin.loadBlock(\EventList, n) } } {
 					loaded = true;
 					(all[n].isNil or: { all[n].events.isEmpty }).if {
 						"EventList.load: org block for \\% ran but it is still empty".format(n).warn
@@ -3029,8 +3029,8 @@ EventList {
 		   nowExecutingPath) through the send's @origin marker. Only registered
 		   lists: an *anon list has a name but cannot be looked up by it. */
 		(name.notNil and: { all[name] === this }
-			and: { claim or: { Origin.at(\el, name).isNil } }).if {
-			Origin.stamp(this, \el, name)
+			and: { claim or: { Origin.at(\EventList, name).isNil } }).if {
+			Origin.stamp(this, \EventList, name)
 		}
 	}
 

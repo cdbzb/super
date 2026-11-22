@@ -3,7 +3,7 @@
 -- 1. send marker: scnvim_org.send_block appends "// @origin <path>:<line>" to the
 --    last sent line, so sclang knows which org block built what (M.marker).
 -- 2. stamped(): sclang reports each named object a marked block built; the
---    token ("el:groove", "mk:harp") is added to the enclosing heading's
+--    token ("EventList:groove", "MicroKeys:harp") is added to the enclosing heading's
 --    :SC_DEFINES: property, creating the drawer if needed. Edits go through the
 --    buffer (org.org is usually open and unsaved) and are left unsaved.
 -- 3. open_name(): the single lookup path for <localleader>ed and Origin:open.
@@ -106,9 +106,12 @@ end
 
 -- ------------------------------------------------------------ lookup
 
+-- escape for rg (Rust regex)
+local function rx_escape_re(s) return (s:gsub('[%^%$%(%)%.%[%]%*%+%?%{%}%|\\]', '\\%0')) end
+
 local function rx_escape(s) return (s:gsub('[%^%$%(%)%%%.%[%]%*%+%-%?]', '%%%0')) end
 
--- token: "el:groove" for one kind, or "*:groove" for any kind.
+-- token: "EventList:groove" for one kind, or "*:groove" for any kind.
 local function token_matches(val, token)
   local kind, name = token:match('^(.-):(.+)$')
   for t in val:gmatch('%S+') do
@@ -239,18 +242,116 @@ function M.goto_token(token)
   return true
 end
 
+-- ------------------------------------------------------------ named blocks
+
+-- #+NAME: lines (Block.sc): { filename, lnum (first body line), name }.
+-- name "EventList:groove" matches exactly; a bare "groove" matches any
+-- Class:groove and a plain #+NAME: groove. Names are case-sensitive.
+-- variants: also versions of the name, i.e. the name followed by a digit or _
+-- (groove1, groove_b, groove2_short; not grooveWithInAMoment), with h.exact
+-- telling them apart.
+-- Loaded buffers first (unsaved edits), rg over the refile targets for the rest.
+function M.find_named(name, variants)
+  local hits, seen = {}, {}
+  local qualified = name:find(':', 1, true) ~= nil
+  -- 'exact', 'variant' or nil
+  local function matches(n)
+    for _, cand in ipairs({ n, (not qualified) and n:match(':(.+)$') or nil }) do
+      if cand == name then return 'exact' end
+      if variants and cand:sub(1, #name) == name and cand:sub(#name + 1):match('^[%d_]') then
+        return 'variant'
+      end
+    end
+  end
+  local function body_line(lines, l)
+    for i = l + 1, math.min(#lines, l + 10) do
+      local low = lines[i]:lower()
+      if low:match('^%s*#%+begin_src') then return i + 1 end
+      if not low:match('^%s*#%+') then return nil end
+    end
+  end
+  local function scan(path, lines)
+    for i, t in ipairs(lines) do
+      local n = t:match('^%s*#%+[nN][aA][mM][eE]:%s*(%S+)%s*$')
+      local m = n and matches(n)
+      if m then
+        local b = body_line(lines, i)
+        if b then hits[#hits + 1] = { filename = path, lnum = b, name = n, exact = m == 'exact' } end
+      end
+    end
+  end
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
+    local p = vim.api.nvim_buf_get_name(b)
+    if vim.api.nvim_buf_is_loaded(b) and p:match('%.org$') then
+      p = norm(p)
+      seen[p] = true
+      scan(p, vim.api.nvim_buf_get_lines(b, 0, -1, false))
+    end
+  end
+  local files = {}
+  for _, f in ipairs(M.files()) do
+    if not seen[f] then files[#files + 1] = f end
+  end
+  if #files > 0 then
+    local rx = '^\\s*#\\+[Nn][Aa][Mm][Ee]:\\s*' .. (qualified and '' or '(\\S+:)?')
+      .. rx_escape_re(name) .. (variants and '([_0-9]\\S*)?' or '') .. '\\s*$'
+    local cmd = { 'rg', '-l', '--no-messages', '-e', rx }
+    vim.list_extend(cmd, files)
+    for _, f in ipairs(vim.fn.systemlist(cmd)) do scan(norm(f), vim.fn.readfile(f)) end
+  end
+  return hits
+end
+
+-- One exact match and no versions: jump. Otherwise a picker, exact first, then
+-- versions in name order (groove, groove1, groove2, groove_b).
+function M.goto_named(name)
+  local hits = M.find_named(name, true)
+  if #hits == 0 then return false end
+  if #hits == 1 then jump(hits[1].filename, hits[1].lnum) return true end
+  table.sort(hits, function(a, b)
+    if a.exact ~= b.exact then return a.exact end
+    if a.name ~= b.name then return a.name < b.name end
+    return a.filename < b.filename
+  end)
+  vim.ui.select(hits, {
+    prompt = 'Block ' .. name,
+    format_item = function(h)
+      return string.format('%-24s %s:%d', h.name, vim.fn.fnamemodify(h.filename, ':t'), h.lnum)
+    end,
+  }, function(h) if h then jump(h.filename, h.lnum) end end)
+  return true
+end
+
+-- Called from sclang (Object:makeBlock): text into a register, linewise.
+function M.set_register(reg, text)
+  vim.schedule(function()
+    vim.fn.setreg(reg, text, 'l')
+    vim.notify('Origin: block in register ' .. reg .. ' ("' .. reg .. 'p)', vim.log.levels.INFO)
+  end)
+end
+
+-- Called from sclang (Block:open).
+function M.open_block(path, lnum, name)
+  vim.schedule(function()
+    if M.goto_named(name) then return end
+    if path ~= '' and vim.fn.filereadable(path) == 1 then jump(path, math.max(lnum, 1)) return end
+    vim.notify('Origin: no #+NAME: ' .. name, vim.log.levels.WARN)
+  end)
+end
+
 -- The one lookup path. Both entry points come here:
 --   <localleader>ed  -> eventlist_jump.goto_definition -> open_name(name)
 --   Origin:open (SC) -> M.open                         -> open_name(name, kind, hint)
--- Order: :SC_DEFINES: drawer; then hint {path=, lnum=} (SC's recorded location);
--- then, for EventLists (kind nil or 'el'), eventlist_jump's regex definition search.
+-- Order: #+NAME: block (Block.sc); :SC_DEFINES: drawer; then hint {path=, lnum=} (SC's recorded location);
+-- then, for EventLists (kind nil or 'EventList'), eventlist_jump's regex definition search.
 function M.open_name(name, kind, hint)
+  if M.goto_named(kind and (kind .. ':' .. name) or name) then return true end
   if M.goto_token((kind or '*') .. ':' .. name) then return true end
   if hint and hint.path and hint.path ~= '' and vim.fn.filereadable(hint.path) == 1 then
     jump(hint.path, math.max(hint.lnum or 1, 1))
     return true
   end
-  if (kind == nil or kind == 'el') and require('super.eventlist_jump').regex_definition(name) then
+  if (kind == nil or kind == 'EventList') and require('super.eventlist_jump').regex_definition(name) then
     return true
   end
   vim.notify('Origin: nothing found for ' .. (kind or '*') .. ':' .. name, vim.log.levels.WARN)

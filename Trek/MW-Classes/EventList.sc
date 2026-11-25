@@ -855,8 +855,10 @@ EventList {
 	// Entry placement is fixed at insert time; reinsert to change align.
 	prAddItemNested { |player, at, voice, mk, offset, align, grid|
 		var mkName = mk ?? { this.prItemMk(player) };
-		// Keep the child anonymous; named EventLists are reused and would accumulate events.
-		var child = player.asEventList(nil, mkName ? \default);
+		// Keep the child anonymous: named EventLists are reused and would accumulate
+		// events, and an anon list's voices get a private namespace (anonN_voice), so
+		// two nested takes on \default no longer share (and steal) one mono voice.
+		var child = player.asAnonEventList(mkName ? \default);
 		var when = at ?? {
 			// The child starts at its tempomap t0, not the take start.
 			var tOff = { player.tempomap.t0 }.try;

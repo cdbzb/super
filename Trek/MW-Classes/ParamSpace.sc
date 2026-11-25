@@ -185,6 +185,15 @@ ParamSpace {
 			*/
 			(e[\initialEvent] == true or: { e[\type] == \rest }).if { when = when.max(0) };
 			copy = e.copy.put(\when, when);
+			/* A take's sustain is seconds (noteOff - noteOn timestamps); the list reads
+			   it as BEATS (prWallSustain converts list beats to wall time). Map the
+			   note's end through the same tempoMap as its start, or every note lasts
+			   sustain * secPerBeat — 1.85x too long on a 32 bpm selection map. With no
+			   tempoMap, when is timestamp seconds at beatDur 1, so seconds already fit. */
+			(tm.notNil and: { e[\sustain].isNumber } and: { e[\sustain] < inf }).if {
+				copy.put(\sustain,
+					tm.prAtExtrapolated(e.timestamp + e[\sustain] - tm.t0, tm.env) - when)
+			};
 			srcName !? { copy[\name] = copy[\name] ? srcName };
 			copy.put(\latency, Server.default.latency);
 			mk !? { copy.put(\mk, mk.name ? mk) };

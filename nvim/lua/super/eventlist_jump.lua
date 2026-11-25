@@ -12,16 +12,19 @@
 --   2  EventList(\n, type)          (second arg sets defaultType)
 -- Plain references (EventList(\n).play) only show if no definition exists.
 -- A definition inside the cursor's own src block wins outright; otherwise
--- several candidates go to vim.ui.select. Commented lines are ignored. Open buffers are searched in memory (org.org is
--- usually unsaved), everything else via rg on disk.
+-- several candidates go to vim.ui.select. Commented lines are ignored.
+--
+-- This is the last fallback of super/origin.lua's open_name, after #+NAME:
+-- blocks and :SC_DEFINES: drawers, which cover org. So on disk it only searches
+-- .sc/.scd under ~/tank/super (class-built lists: Mandarin, Yoeminrak); loaded
+-- buffers, org included, are still searched in memory (cheap, and unsaved).
 local M = {}
 
 M.roots = {
-  vim.fn.expand('~/home/org_roam_files'),
   vim.fn.expand('~/tank/super'),
 }
 M.globs = {
-  '*.org', '*.scd', '*.sc',
+  '*.scd', '*.sc',
   '!*archive*', '!*tangled*.scd', '!standalone-tests/**',
   '!original zettelkasten files/**',
 }

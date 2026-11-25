@@ -127,8 +127,21 @@ ParamSpace {
 	//     bus-mapped params).
 	//   paramSpace — optional override; if given, used instead of the auto-built
 	//     one (or with a MicroKeys-typed mkOrDefName).
+	// A named list is shared: EventList(name) reuses and clears any list already
+	// registered under that name. For a nested part nobody looks up by name, use
+	// asAnonEventList, which cannot collide.
 	asEventList { |name mkOrDefName paramSpace|
-		var el = EventList(name).clear;
+		^this.prFillEventList(EventList(name).clear, mkOrDefName, paramSpace)
+	}
+
+	// Same as asEventList, into a fresh EventList.anon: unregistered, private
+	// voice namespace, never collides with (or clears) another list.
+	//   \lick.add(0, eventList: m.asAnonEventList(MicroKeys.mono(\reedy)))
+	asAnonEventList { |mkOrDefName paramSpace|
+		^this.prFillEventList(EventList.anon, mkOrDefName, paramSpace)
+	}
+
+	prFillEventList { |el mkOrDefName paramSpace|
 		var mk, psEvent, tm, player, srcName;
 		case
 			{ mkOrDefName.isKindOf(MicroKeys) } {

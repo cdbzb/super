@@ -34,12 +34,17 @@
  The block runs inside Origin.within, so anything it builds is stamped at the
  block's org location (its heading's :SC_DEFINES: drawer).
 
+ A name defined twice resolves to the copy sharing the deepest heading with
+ the caller (the running block, or the ,. send's line), with a warning; with
+ no caller location or a tie, the first copy. This only picks which TEXT runs:
+ the list it builds is still the one global EventList(\name).
+
  Source is read from disk (Origin.orgFiles): save the org file first.
  Error line numbers count from the block's first body line (see .line).
 */
 Block {
 	classvar <all;
-	var <name, <path, <line, <code, <ranHash, <cached;
+	var <name, <path, <line, <code, <ranHash, <cached, <runs = 0;
 
 	*initClass { all = IdentityDictionary.new }
 
@@ -113,21 +118,70 @@ Block {
 		^nil
 	}
 
+	/* Duplicate names resolve like lexical scope: the hit sharing the deepest
+	   org heading with the caller (Origin.here: the running block, or the line
+	   a ,. send came from) wins. Answers (hit:, heading:) or nil — no caller
+	   location, no hit in the caller's file, no shared heading, or a tie at the
+	   deepest level — and the caller falls back to the first hit. */
+	*prNearest { |hits|
+		var here = Origin.here, lines, depths, best;
+		(here.isNil or: { here[1].isNil }).if { ^nil };
+		hits.any { |h| Origin.prSameFile(h[\path].standardizePath, here[0]) }.not.if { ^nil };
+		lines = File.readAllString(here[0]).split($\n);
+		depths = hits.collect { |h|
+			Origin.prSameFile(h[\path].standardizePath, here[0]).if {
+				this.prShared(lines, here[1], h[\line])
+			} { [0, nil] }
+		};
+		best = depths.collect(_[0]).maxItem;
+		((best == 0) or: { depths.count { |d| d[0] == best } > 1 }).if { ^nil };
+		best = depths.detectIndex { |d| d[0] == best };
+		^(hit: hits[best], heading: Origin.prTrimLeft(lines[depths[best][1]].copyToEnd(depths[best][0])))
+	}
+
+	/* Org headings enclosing 1-based line, innermost first: [[0-based index, level], ...] */
+	*prAncestors { |lines, line|
+		var out = List[], min = inf, i = (line - 1).min(lines.size - 1), s;
+		while { (i >= 0) and: { min > 1 } } {
+			s = Origin.prStars(lines[i]);
+			(s.notNil and: { s < min }).if { out.add([i, s]); min = s };
+			i = i - 1
+		};
+		^out
+	}
+
+	/* Deepest heading enclosing both 1-based lines: [level, 0-based index], or [0, nil] */
+	*prShared { |lines, a, b|
+		var bs = this.prAncestors(lines, b).collect(_[0]);
+		this.prAncestors(lines, a).do { |h| bs.includes(h[0]).if { ^[h[1], h[0]] } };
+		^[0, nil]
+	}
+
 	prInit { |aName| name = aName }
 
-	/* Re-read the block from disk. Answers true when found. */
-	locate {
-		var hits = this.class.findNames(name), hit, b;
+	/* Re-read the block from disk. Answers true when found; warn: false for a
+	   lookup that has its own fallback (EventList.load). */
+	locate { |warn = true|
+		var hits = this.class.findNames(name), hit, b, near;
 		hits.isEmpty.if {
-			"Block: no #+NAME: % in Origin.orgFiles%".format(name,
-				this.class.suggest(name) !? { |s| " — did you mean %?".format(s) } ? "").warn;
+			warn.if {
+				"Block: no #+NAME: % in Origin.orgFiles%".format(name,
+					this.class.suggest(name) !? { |s| " — did you mean %?".format(s) } ? "").warn
+			};
 			^false
 		};
-		(hits.size > 1).if {
-			"Block: #+NAME: % appears % times, using the first: %".format(name, hits.size,
-				hits.collect { |h| "%:%".format(h[\path], h[\line]) }.join(", ")).warn
-		};
 		hit = hits[0];
+		(hits.size > 1).if {
+			near = this.class.prNearest(hits);
+			near.notNil.if {
+				hit = near[\hit];
+				"Block: #+NAME: % appears % times, using the one sharing heading \"%\" with the caller: %:%"
+					.format(name, hits.size, near[\heading], hit[\path], hit[\line]).warn
+			} {
+				"Block: #+NAME: % appears % times, using the first: %".format(name, hits.size,
+					hits.collect { |h| "%:%".format(h[\path], h[\line]) }.join(", ")).warn
+			}
+		};
 		b = this.class.prBlockAfter(File.readAllString(hit[\path]).split($\n), hit[\line]);
 		b.isNil.if {
 			"Block: #+NAME: % at %:% is not followed by a supercollider src block"
@@ -156,6 +210,7 @@ Block {
 			^cached
 		};
 		result = Origin.within(path, line, func);
+		runs = runs + 1;
 		ranHash = code.hash;
 		cached = result;
 		^result

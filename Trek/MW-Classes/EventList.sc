@@ -11,17 +11,12 @@ EventList {
 	// (prEnvOuter); these keys are *sequenced's own bookkeeping, and \section in
 	// particular would shadow a real musical key.
 	classvar <>envExclude;
-	// *load: where a list's file lives by default (loadDir +/+ name ++ ".scd").
-	classvar <>loadDir;
 	var <events, <preview, <>defaultType, <routes, <>addFunc, <>previewPrep;
 	var <>env, <>context;
 	var <>autoExpand = false;
 	var <>batchWindow = 0.05, batchEndTime = -1e9, batchFirstWhen = 0, batchTempoEnv,
 		batchMonoStates;
 	var <name, <>voiceSpace;
-	// The .scd file that built this list (see prStampSource), so *load can tell
-	// whether every list a file defines is still filled.
-	var <sourcePath;
 	var <solo, <mute;
 	/* tempoMap is getter-only: the setter (tempoMap_) converts and normalizes
 	   whatever it is given and drops the beat->wall cache. t0 is the seconds
@@ -63,7 +58,6 @@ EventList {
 			\effect
 		];
 		envExclude = IdentitySet[\nextWhen, \cursor, \section];
-		loadDir = "/tmp";
 		Class.initClassTree(Event);
 		// Run functions through the normal schedule and expose the event both as
 		// currentEnvironment and as the argument.
@@ -106,55 +100,48 @@ EventList {
 
 	*at { |name| ^all[name] }
 
-	/* Load the block or file that builds a list unless it is already built:
-	     EventList.load(\groove).tempoMap        // org block, else loadDir/groove.scd
-	     EventList.load(\groove, "~/x/g.scd")     // explicit file
-	     EventList.load([\BflatFsharp, \groove], "~/x/dir")  // a directory: dir/name.scd
-	   With no path, the org block whose heading's :SC_DEFINES: drawer holds
-	   EventList:name runs first (Origin.loadBlock: read from disk, no tangle); the
-	   loadDir file is the fallback for lists not yet migrated. A list is reloaded
-	   when it is empty, or when any other list its file built has since emptied;
-	   force: true reloads regardless. MyFree runs once afterwards if anything
-	   loaded (the files tend to play on load). Answers the EventList, or an Array
-	   of them for an Array of names. */
-	*load { |names, path, force = false|
+	/* Build lists from their org blocks unless already built:
+	     EventList.load(\groove).tempoMap
+	     EventList.load([\BflatFsharp, \groove], force: true)
+	   Each name runs its #+NAME: EventList:name block (Block.sc) when the list is
+	   missing or empty, when the block's text changed since it last ran, or with
+	   force: true. A list with no named block yet falls back to the block under
+	   the :SC_DEFINES: drawer that holds EventList:name (Origin.loadBlock), with a
+	   warning to name it. MyFree runs once afterwards if anything ran (blocks tend
+	   to play on load). Answers the EventList, or an Array of them for an Array
+	   of names. Prefer EventList.block(\name) for one list. */
+	*load { |names, force = false|
 		var single = names.isKindOf(Symbol);
 		var loaded = false;
 		var lists = names.asArray.collect { |n|
-			var file = this.prLoadPath(n, path);
-			this.prNeedsLoad(n, file, force).if {
-				case
-				{ path.isNil and: { Origin.loadBlock(\EventList, n) } } {
+			var el = all[n], needs = force or: { el.isNil } or: { el.events.isEmpty };
+			var b = Block(this.blockName(n));
+			case
+			{ b.locate(false) } {
+				/* a list built by a ,. send (never run through Block) is current;
+				   after a Block run, a changed text reruns it */
+				(needs or: { b.ranHash.notNil and: { b.code.hash != b.ranHash } }).if {
+					b.run;
 					loaded = true;
 					(all[n].isNil or: { all[n].events.isEmpty }).if {
-						"EventList.load: org block for \\% ran but it is still empty".format(n).warn
+						("EventList.load: % ran but ".format(b) ++ "\\" ++ n ++ " is still empty").warn
 					}
 				}
-				{ File.exists(file) } {
-					file.load;
-					loaded = true;
-					this.prNeedsLoad(n, file).if {
-						"EventList.load: % ran but \\% is still empty".format(file, n).warn
-					}
+			}
+			{ needs.not } { }
+			{ Origin.loadBlock(\EventList, n) } {
+				loaded = true;
+				("EventList.load: " ++ "\\" ++ n ++ " found by its drawer; add #+NAME: "
+					++ this.blockName(n) ++ " above its block").warn;
+				(all[n].isNil or: { all[n].events.isEmpty }).if {
+					("EventList.load: drawer block for " ++ "\\" ++ n ++ " ran but it is still empty").warn
 				}
-				{ "EventList.load: no org drawer or file % for \\%".format(file, n).warn }
-			};
+			}
+			{ ("EventList.load: no block or drawer for " ++ "\\" ++ n).warn };
 			this.new(n)
 		};
 		loaded.if { fork { MyFree() } };
 		^single.if { lists[0] } { lists }
-	}
-
-	*prLoadPath { |name, path|
-		path = (path ? loadDir).standardizePath;
-		^(PathName(path).isFolder).if { path +/+ name ++ ".scd" } { path }
-	}
-
-	*prNeedsLoad { |name, file, force = false|
-		var el = all[name];
-		^force or: { el.isNil } or: { el.events.isEmpty } or: {
-			all.any { |other| other.sourcePath == file and: { other.events.isEmpty } }
-		}
 	}
 
 	/* The list \symbol.add and the EventList class methods write to. Nothing sets
@@ -3017,17 +3004,11 @@ EventList {
 		batchMonoStates = IdentityDictionary.new;
 	}
 
-	/* Record the file being loaded as this list's builder. clear claims the list
-	   outright; a first add claims it only if unclaimed, so a file merely reading
-	   another file's list (EventList(\groove).events) never claims it. */
+	/* Record where this list is built (Origin). clear claims the list outright;
+	   a first add claims it only if unclaimed, so a block merely reading another
+	   block's list (EventList(\groove).events) never claims it. Only registered
+	   lists: an *anon list has a name but cannot be looked up by it. */
 	prStampSource { |claim = false|
-		var path = thisProcess.nowExecutingPath;
-		(path.notNil and: { claim or: { sourcePath.isNil } }).if {
-			sourcePath = path.standardizePath
-		};
-		/* Same claim rule for Origin, which also sees org sends (no
-		   nowExecutingPath) through the send's @origin marker. Only registered
-		   lists: an *anon list has a name but cannot be looked up by it. */
 		(name.notNil and: { all[name] === this }
 			and: { claim or: { Origin.at(\EventList, name).isNil } }).if {
 			Origin.stamp(this, \EventList, name)

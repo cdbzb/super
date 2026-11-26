@@ -105,9 +105,8 @@ EventList {
 	     EventList.load([\BflatFsharp, \groove], force: true)
 	   Each name runs its #+NAME: EventList:name block (Block.sc) when the list is
 	   missing or empty, when the block's text changed since it last ran, or with
-	   force: true. A list with no named block yet falls back to the block under
-	   the :SC_DEFINES: drawer that holds EventList:name (Origin.loadBlock), with a
-	   warning to name it. MyFree runs once afterwards if anything ran (blocks tend
+	   force: true. A name with no block and no built list warns, suggesting the
+	   closest #+NAME:. MyFree runs once afterwards if anything ran (blocks tend
 	   to play on load). Answers the EventList, or an Array of them for an Array
 	   of names. Prefer EventList.block(\name) for one list. */
 	*load { |names, force = false|
@@ -129,15 +128,8 @@ EventList {
 				}
 			}
 			{ needs.not } { }
-			{ Origin.loadBlock(\EventList, n) } {
-				loaded = true;
-				("EventList.load: " ++ "\\" ++ n ++ " found by its drawer; add #+NAME: "
-					++ this.blockName(n) ++ " above its block").warn;
-				(all[n].isNil or: { all[n].events.isEmpty }).if {
-					("EventList.load: drawer block for " ++ "\\" ++ n ++ " ran but it is still empty").warn
-				}
-			}
-			{ ("EventList.load: no block or drawer for " ++ "\\" ++ n).warn };
+			/* not built and no block: locate again, warning with a suggestion */
+			{ b.locate };
 			this.new(n)
 		};
 		loaded.if { fork { MyFree() } };

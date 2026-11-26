@@ -19,11 +19,12 @@
  Each stamp that has a line (an org send) is reported to nvim (nvim/lua/super/origin.lua),
  which adds "kind:name" to the enclosing heading's :SC_DEFINES: property. The
  drawer, not the stored line, is the durable anchor: lines drift with edits and
- refiles.
+ refiles. Drawers are a jump index only (MicroKeys, helper lists built inside
+ another block); running code goes through named blocks (Block.sc).
 
  Opening is nvim's job: open calls origin.lua's M.open, which hands off to
- M.open_name, the same lookup <localleader>ed uses (drawer, then this Origin's
- path:line, then the EventList regex search). Every call into nvim goes through
+ M.open_name, the same lookup <localleader>ed uses (#+NAME: block, drawer, then
+ this Origin's path:line, then the EventList regex search). Every call into nvim goes through
  *prLua, whose first argument names the origin.lua function.
 
    Origin(\groove)              // first Origin named \groove, any kind
@@ -156,15 +157,12 @@ Origin {
 		^(a == b) or: { PathName(a).fileName == PathName(b).fileName }
 	}
 
-	/* ------------------------------------------------------------ org blocks
+	/* ------------------------------------------------------------ org files
 
-	   Running a definition straight from org (no tangle). The drawer holding
-	   kind:name is found on DISK with rg, over orgFiles (keep in step with
-	   nvim's org_refile_targets: a song refiled anywhere is still found). The
-	   block run is the first supercollider src block under that heading that
-	   mentions \name or 'name', else its first supercollider block; the whole
-	   body runs, as a tangled file would. Disk, not nvim's buffer: unsaved
-	   edits to org.org are not seen. */
+	   The org files Block.sc searches on DISK with rg (keep in step with nvim's
+	   org_refile_targets: a block refiled anywhere is still found). Disk, not
+	   nvim's buffer: unsaved edits to org.org are not seen. Running blocks is
+	   Block.sc's job; *within and the pr helpers below serve it. */
 
 	*orgFiles {
 		^orgFiles ?? { orgFiles = [
@@ -184,51 +182,6 @@ Origin {
 			.reject { |f| f.contains("archive") }
 	}
 
-	/* Drawer lines holding kind:name: Array of (path:, line:) (line 1-based) */
-	*findDrawers { |kind, name|
-		var files = this.prOrgFileList, rx, out;
-		files.isEmpty.if { ^[] };
-		rx = ":SC_DEFINES:.*[ \\t]%:%([ \\t]|$)".format(kind, name);
-		out = "% --no-heading --with-filename -n --no-messages -e % %".format(
-			this.rgPath.shellQuote, rx.shellQuote,
-			files.collect(_.shellQuote).join(" ")).unixCmdGetStdOut;
-		^out.split($\n).reject(_.isEmpty).collect { |l|
-			var parts = l.split($:);
-			(path: parts[0], line: parts[1].asInteger)
-		}
-	}
-
-	/* The block to run for kind:name: (path:, line: first body line, code:,
-	   heading:), or nil. Several drawers: warns and takes the first. */
-	*findBlock { |kind, name|
-		var hits = this.findDrawers(kind, name), hit, lines;
-		hits.isEmpty.if { ^nil };
-		(hits.size > 1).if {
-			"Origin: %:% in % drawers, using the first: %".format(kind, name, hits.size,
-				hits.collect { |h| "%:%".format(h[\path], h[\line]) }.join(", ")).warn
-		};
-		hit = hits[0];
-		lines = File.readAllString(hit[\path]).split($\n);
-		^this.prBlockUnder(lines, hit[\line] - 1, name.asString) !? { |b|
-			b.put(\path, hit[\path])
-		}
-	}
-
-	/* Run kind:name's org block with its org location as the context, so the
-	   objects it builds are stamped there. Answers true when a block ran. */
-	*loadBlock { |kind, name|
-		var b = this.findBlock(kind, name), func;
-		b.isNil.if { ^false };
-		func = b[\code].compile;
-		func.isNil.if {
-			"Origin: %:% block at %:% does not compile (error lines count from that line)"
-				.format(kind, name, b[\path], b[\line]).warn;
-			^false
-		};
-		this.within(b[\path], b[\line], func);
-		^true
-	}
-
 	/* Evaluate func as if sent from path:line: stamps land there; the previous
 	   context and nowExecutingPath come back afterwards (nested loads). */
 	*within { |path, line, func|
@@ -240,37 +193,6 @@ Origin {
 			context = prevCtx;
 			thisProcess.nowExecutingPath = prevExec
 		}
-	}
-
-	/* lines: 0-based Array of Strings; d: 0-based drawer line */
-	*prBlockUnder { |lines, d, name|
-		var h = d, level, i, stars, t, low, start, body, blocks = List[], pick;
-		while { (h >= 0) and: { this.prStars(lines[h]).isNil } } { h = h - 1 };
-		level = (h >= 0).if { this.prStars(lines[h]) } { 0 };
-		i = d + 1;
-		while {
-			(i < lines.size) and: { stars = this.prStars(lines[i]); stars.isNil or: { stars > level } }
-		} {
-			t = lines[i];
-			low = this.prTrimLeft(t).toLower;
-			body.isNil.if {
-				(low.beginsWith("#+begin_src") and: { this.prIsSC(low) }).if {
-					start = i + 2; body = List[]   // 1-based first body line
-				}
-			} {
-				low.beginsWith("#+end_src").if {
-					blocks.add((line: start, code: body.join("\n"),
-						mentions: body.any { |l| this.prMentions(l, name) }));
-					body = nil
-				} {
-					body.add(t)
-				}
-			};
-			i = i + 1
-		};
-		pick = blocks.detect { |b| b[\mentions] } ?? { blocks.first };
-		^pick !? { (line: pick[\line], code: pick[\code],
-			heading: (h >= 0).if { lines[h] }) }
 	}
 
 	*prStars { |str|
@@ -290,19 +212,6 @@ Origin {
 		^#["supercollider", "sclang", "sc"].includesEqual(lang)
 	}
 
-	/* line mentions \name or 'name' (not in a // comment line) */
-	*prMentions { |line, name|
-		var i, after, sym = "\\" ++ name;
-		this.prTrimLeft(line).beginsWith("//").if { ^false };
-		line.contains("'" ++ name ++ "'").if { ^true };
-		i = line.find(sym);
-		while { i.notNil } {
-			after = line[i + sym.size];
-			(after.isNil or: { (after.isAlphaNum or: { after == $_ }).not }).if { ^true };
-			i = line.find(sym, offset: i + 1)
-		};
-		^false
-	}
 
 	*prLua { |fn, args|
 		var nv = \SCNvim.asClass;

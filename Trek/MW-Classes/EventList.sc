@@ -2880,7 +2880,13 @@ EventList {
 			var rel = (e[\timestamp] ? 0) - pstart;
 			var nb  = originBeat + beatOff.(rel);
 			var w   = wallOf.(rel, nb);
-			var isOn = e[\midicmd] != \noteOff; // releases always pass: no hung notes
+			// releases always pass: no hung notes. A pedal-up (damper/sostenuto
+			// below 64) is a release too — dropping one past toBeat leaves the
+			// pedal down and every note under it ringing.
+			var isOn = (e[\midicmd] == \noteOff
+				or: { e[\midicmd] == \control
+					and: { [\damper, \sostenuto, 64, 66].includes(e[\ctlNum]) }
+					and: { (e[\control] ? 127) < 64 } }).not;
 			// toBeat cuts in list beats; under align a trimmed start can blend a note
 			// before `from` — drop it rather than fire it late
 			(isOn and: { (endBeat.notNil and: { nb >= endBeat })

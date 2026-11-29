@@ -23,6 +23,9 @@ MicroKeys {
 	var <>modMap;
 	var <>modState;
 	classvar <all, <current;
+	/* names whose MicroKeysLibrary block is running (*prFromLibrary), so a block
+	   that only says MicroKeys(\x) does not load itself again */
+	classvar prLibraryLoading;
 	classvar <type=\mk;
 	classvar <>excludeSrcIDs;
 	var tuningFunction;
@@ -228,6 +231,7 @@ MicroKeys {
 			 and any chain steps added with .add.
 			*/
 			(func ? params).notNil.if {
+				this.prWarnRedefinition(name);
 				sig = this.prConfigHash(func ? name, params);
 				(sig != cached.configHash).if {
 					cached.prReconfigure(func ? name, params, sig)
@@ -237,6 +241,11 @@ MicroKeys {
 			};
 			^cached
 		};
+		(func ? params).isNil.if {
+			this.prFromLibrary(name) !? { |mk| ^mk }
+		} {
+			this.prWarnRedefinition(name)
+		};
 		cached = super.new.init(name, func, params, species);
 		/* Only a call that says what the MicroKeys is defines it. A bare
 		   MicroKeys(\default).monitor builds one with defaults when it is not
@@ -244,6 +253,49 @@ MicroKeys {
 		(func ? params).notNil.if { Origin.stamp(cached, \MicroKeys, name) };
 		^cached
 	}
+	/*
+	 MicroKeysLibrary (~/home/org_roam_files/MicroKeysLibrary.org, or any org file
+	 in Origin.orgFiles): a #+NAME: MicroKeys:harp block holds the configuration
+	 for a MicroKeys that is not vanilla (another SynthDef than its name, params,
+	 species, modMap). Sound only: velCurve and range stay in setup/song code.
+
+	 A bare MicroKeys(\harp) that is not cached runs that block, so songs just say
+	 mk: \harp. No block: built from the SynthDef of the same name, as before.
+	 Editing: change the block and ,. it (or MicroKeys.block(\harp)); the live
+	 instance is reconfigured in place.
+	*/
+	*prFromLibrary { |name|
+		var b;
+		prLibraryLoading = prLibraryLoading ?? { IdentitySet.new };
+		(name.isKindOf(Symbol).not or: { prLibraryLoading.includes(name) }).if { ^nil };
+		b = Block(this.blockName(name));
+		b.locate(false).not.if { ^nil };
+		prLibraryLoading.add(name);
+		/* run, not value: we only get here when the MicroKeys is not built */
+		{ b.run }.protect { prLibraryLoading.remove(name) };
+		^all[name] ?? {
+			("MicroKeys: % ran but built no MicroKeys(".format(b) ++ "\\" ++ name ++ ")").warn;
+			nil
+		}
+	}
+
+	/* A configuring call for a name that has a library block, made from outside
+	   that block, silently changes the shared instrument for every song. Warn;
+	   unknown callers (post window, .scd without context) are let through. */
+	*prWarnRedefinition { |name|
+		var here, b, last;
+		name.isKindOf(Symbol).not.if { ^this };
+		here = Origin.here;
+		(here.isNil or: { here[1].isNil }).if { ^this };
+		b = Block(this.blockName(name));
+		b.locate(false).not.if { ^this };
+		last = b.line + b.code.split($\n).size - 1;
+		((here[0].standardizePath == b.path) and: { here[1] >= (b.line - 1) } and: { here[1] <= last }).if { ^this };
+		("MicroKeys: \\" ++ name ++ " redefined from %:% (library: %:%); ".format(
+			here[0].basename, here[1], b.path.basename, b.line)
+			++ "use MicroKeys.newFrom(\\" ++ name ++ ", \"variant\") or a new name").warn
+	}
+
 	/*
 	 A params value reaches us either as an Event — (rel: 0) — or already as a flat
 	 [\mix, 0, \release, 1] arg array, depending on the caller. Answer arg pairs for

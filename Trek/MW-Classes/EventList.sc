@@ -141,8 +141,9 @@ EventList {
 	   list.use { } block the innermost enclosing list answers first (see `use`). */
 	*current {
 		^currentEnvironment[\prEventListUse] ?? { current } ?? {
-			Error("EventList: no current list — call .current on one first "
-				"(EventList(\\name).current)").throw
+			("EventList: no current list — call .current on one first "
+				"(EventList(\\name).current)").warn;
+			nil
 		}
 	}
 	*current_ { |list| current = list }
@@ -363,10 +364,30 @@ EventList {
 		};
 		^this.current.addContext(event)
 	}
+	// cursor handling lives in the instance play (prApplyCursor)
 	*play { |from, fromEvent, fromSection, to, ctx, dur, solo, mute, with|
-		^this.current.play(cursor.debug("CURSOR") ? from ? 0 => _.postln, fromEvent, fromSection,
+		^this.current.play(from, fromEvent, fromSection,
 			to, ctx, dur, solo, mute, with)
 	}
+	/* cursor (set by ,ec / ,cu in nvim) is where a play with no start given
+	   begins: a Number = beat, a Symbol/String = fromSection:, [section, beats]
+	   = that many beats into the section. Explicit from:/fromEvent:/fromSection:
+	   win. Answers [from, fromSection]. */
+	*prApplyCursor { |from, fromEvent, fromSection|
+		var c = cursor;
+		(from.isNil and: { fromSection.isNil } and: { fromEvent.isNil }).if {
+			case
+			{ c.isNumber } { from = c }
+			{ c.isKindOf(Symbol) or: { c.isString } } { fromSection = c.asSymbol }
+			{ c.isArray and: { c.size == 2 } } { fromSection = c[0].asSymbol; from = c[1] }
+		};
+		^[from ? 0, fromSection]
+	}
+	// list-level solo/mute on the current list; persists across plays (nil clears)
+	*solo_ { |val| ^this.current.solo_(val) }
+	*mute_ { |val| ^this.current.mute_(val) }
+	*solo { ^this.current.solo }
+	*mute { ^this.current.mute }
 	*clear { ^this.current.clear }
 	*clearContext { ^this.current.clearContext }
 	*setupContext { ^this.current.setupContext }
@@ -2006,8 +2027,8 @@ EventList {
 	// play(fromSection: \verse2, dur: 24) is that section's first 24 beats without
 	// the caller having to know its start beat. It resolves once `from` is final;
 	// `to` wins if both are given, since it is the more specific statement.
-	play { |from=0, fromEvent, fromSection, to, ctx, dur, solo, mute, with|
-		from = from ? 0;
+	play { |from, fromEvent, fromSection, to, ctx, dur, solo, mute, with|
+		#from, fromSection = EventList.prApplyCursor(from, fromEvent, fromSection);
 		/* with: is the SAME authoring surface as section(with:) and add(with:) — one word
 		   for "bind these names for everything this reaches". Here it seeds the outer
 		   scope for the whole playback: every event's callbacks and lazy values read the

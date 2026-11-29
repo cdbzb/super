@@ -213,6 +213,10 @@ Song {
 		^songs.at(current)
 	}
 	*play { |...args|
+		(current.isNil and: { args.isEmpty } and: { songList.isNil }).if {
+			^EventList.play  // class method: honours EventList.cursor (,ec)
+		};
+
 		( args.size == 0 ).if{
 			songList.isNil.if{
 				songs.at(current).play 

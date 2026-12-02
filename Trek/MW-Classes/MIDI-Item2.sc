@@ -150,12 +150,16 @@ gui { |take|
         };
         p = viewedPlayer.();
         p.start = t; p.end = end;
-        before = MIDIItemPlayer.playing.copy;
         playClock.clear;
         clickClock.clear;
         startNotes = {
-            p.play(clock: playClock);
-            activeMks = (MIDIItemPlayer.playing - before).asArray; // the voices we just launched
+            // `playing` never drops code-started voices; empty it so what lands is ours.
+            before = MIDIItemPlayer.playing.copy;
+            MIDIItemPlayer.playing.removeAll(before);
+            protect {
+                p.play(clock: playClock);
+                activeMks = MIDIItemPlayer.playing.asArray; // the voices we just launched
+            } { MIDIItemPlayer.playing.addAll(before) };
         };
         isPlaying = true;
         latency = Server.default.latency ? 0; // notes sound this far after they're scheduled
@@ -196,7 +200,12 @@ gui { |take|
         playClock.clear;
         clickClock.clear;
         activeMks.do { |mk|
-            mk.sounding.copy.do(_.release); // release any voices still ringing
+            // At server latency: recent notes' /s_new not sent yet. Damper up: its
+            // pedal-up event was just cleared off playClock.
+            Server.default.makeBundle(Server.default.latency, {
+                mk.sounding.copy.do(_.release); // release any voices still ringing
+                mk.setDamper(0);
+            });
             mk.restoreCCValues;
             MIDIItemPlayer.playing.remove(mk);
         };

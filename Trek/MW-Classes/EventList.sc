@@ -7,6 +7,9 @@ EventList {
 	classvar legacyWarned; // follow keys already warned about (followSource)
 	// Function-valued callbacks and clock inputs are not lazy event values.
 	classvar <>lazyExclude;
+	// Session-wide solo/mute (EventList.solo_/mute_), applied to EVERY list on top of
+	// its own: a voice plays only if it passes both, so mutes OR and solos AND.
+	classvar globalSolo, globalMute;
 	// A list's env is offered to nested children as an outer environment
 	// (prEnvOuter); these keys are *sequenced's own bookkeeping, and \section in
 	// particular would shadow a real musical key.
@@ -383,11 +386,15 @@ EventList {
 		};
 		^[from ? 0, fromSection]
 	}
-	// list-level solo/mute on the current list; persists across plays (nil clears)
-	*solo_ { |val| ^this.current.solo_(val) }
-	*mute_ { |val| ^this.current.mute_(val) }
-	*solo { ^this.current.solo }
-	*mute { ^this.current.mute }
+	/* Class-level solo/mute is GLOBAL, not a proxy for the current list: it lives
+	   on the class, so rebuilding a list (EventList.anon re-run) keeps it. Each list
+	   still has its own solo_/mute_ (EventList.current.mute_(...)). An event must
+	   pass both levels (see shouldPlay): muted at either level = silent, and with
+	   solos at both levels it must match each. nil clears. */
+	*solo_ { |val| globalSolo = val.notNil.if { val.asArray.as(Set) } }
+	*mute_ { |val| globalMute = val.notNil.if { val.asArray.as(Set) } }
+	*solo { ^globalSolo }
+	*mute { ^globalMute }
 	*clear { ^this.current.clear }
 	*clearContext { ^this.current.clearContext }
 	*setupContext { ^this.current.setupContext }
@@ -1323,7 +1330,9 @@ EventList {
 	// context's solo: can only narrow, never reveal. With no context this is exactly
 	// the list's own filter.
 	shouldPlay { |event, ctx|
-		^this.prPasses(event, solo, mute) and: { this.prCtxPasses(event, ctx) }
+		^this.prPasses(event, solo, mute)
+			and: { this.prPasses(event, globalSolo, globalMute) }
+			and: { this.prCtxPasses(event, ctx) }
 	}
 
 	/* Contexts CHAIN through \next: a play(solo:) narrowing is stacked in front of

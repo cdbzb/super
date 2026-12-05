@@ -10,6 +10,13 @@
 	*/
 	addPattern { |when=0, pattern, maxEvents, maxWhen=300, eventName|
 		var stream, beat = when, i = 0;
+		// An array of whens drains the pattern once per start beat (fresh stream
+		// each time), mirroring add's array fan-out. maxEvents/maxWhen apply to
+		// each copy; maxWhen stays an absolute beat ceiling.
+		when.isKindOf(SequenceableCollection).if {
+			when.do { |w| this.addPattern(w, pattern, maxEvents, maxWhen, eventName) };
+			^this
+		};
 		// Pmono's stream needs the preceding event to PLAY before it can produce a
 		// monoSet: monoNote's updatePmono callback supplies the server node ID.
 		// addPattern drains first and plays later, so an unadapted Pmono yields only
@@ -153,6 +160,11 @@
 	 and addPattern's `beat + (event[\dur] ? 1)` diverge.
 	*/
 	addClockPattern { |when = 0, dur, pattern, maxEvents, maxWhen = 300, eventName|
+		// Per-when recursion: the clock supplier must start at each copy's own beat.
+		when.isKindOf(SequenceableCollection).if {
+			when.do { |w| this.addClockPattern(w, dur, pattern, maxEvents, maxWhen, eventName) };
+			^this
+		};
 		^this.addPattern(when, pattern <> this.clockPattern(when, dur),
 			maxEvents, maxWhen, eventName)
 	}

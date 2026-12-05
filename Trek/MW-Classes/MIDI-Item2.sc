@@ -928,10 +928,10 @@ MIDIItem : AbstractMidiEvents { //class to record, save, and retrieve MIDIEvents
 	// event stream — paired \mk/\mkOff notes plus \setDamper for CC64 — so
 	// makeNotesFromMidiEvents/gui/play all behave exactly as with a recorded
 	// item. name defaults to the file's basename (sans extension).
-	*fromMIDIFile { |path name mk|
+	*fromFile { |path name mk|
 		var f, events, item;
 		path = path.standardizePath;
-		File.exists(path).not.if { ^"MIDIItem.fromMIDIFile: no file at %".format(path).warn };
+		File.exists(path).not.if { ^"MIDIItem.fromFile: no file at %".format(path).warn };
 		name = (name ?? { PathName(path).fileNameWithoutExtension }).asSymbol;
 		f = SimpleMIDIFile.read(path);
 		f.timeMode_(\seconds); // absolute onsets + durations now in seconds
@@ -966,7 +966,7 @@ MIDIItem : AbstractMidiEvents { //class to record, save, and retrieve MIDIEvents
 		// (take numbers are what selections and insertTake lines point at).
 		item.takes.do { |take, i|
 			this.prSameEvents(take, events).if {
-				"MIDIItem.fromMIDIFile: % already has this file as take %".format(name, i).postln;
+				"MIDIItem.fromFile: % already has this file as take %".format(name, i).postln;
 				^item
 			}
 		};
@@ -974,7 +974,7 @@ MIDIItem : AbstractMidiEvents { //class to record, save, and retrieve MIDIEvents
 		// addItem work. No epochs: addItem needs at: explicitly.
 		^item.midiEvents_(events).stop
 	}
-	// event-stream equality for fromMIDIFile's duplicate check. Timestamps compare
+	// event-stream equality for fromFile's duplicate check. Timestamps compare
 	// with a tolerance: archive round-trips can perturb the last float bits.
 	*prSameEvents { |a b|
 		^(a.size == b.size) and: {
@@ -1695,7 +1695,7 @@ MIDIItemPlayer : AbstractMidiEvents { //class to filter and play MIDIItems
 		};
 		// (mk.size > 1).if { 'play first'.postln; mk.do(this.play() };
 		// \mk events need a voice; without one every note throws doNoteOn on nil.
-		// Happens for imports (fromMIDIFile) made while no MicroKeys existed.
+		// Happens for imports (fromFile) made while no MicroKeys existed.
 		(mk.isNil and: { midiEvents.any { |e| e.type == \mk } }).if {
 			mk = MicroKeys(\default)
 		};
@@ -3266,6 +3266,6 @@ SelfReturningObject {
 	// name is optional (defaults to the file's basename). The receiver is a path;
 	// contrast Event/SequenceableCollection asMIDIItem, which build score specs.
 	asMIDIItem { |name|
-		^MIDIItem.fromMIDIFile(this, name)
+		^MIDIItem.fromFile(this, name)
 	}
 }

@@ -1168,7 +1168,23 @@ EventList {
 	*/
 	*prNestCtx { |event, list, inherited|
 		var o = event[\only], s = o ? event[\solo], m = event[\mute], w = event[\with];
-		var outer = inherited !? { |i| i[\outer] };
+		var outer, met;
+		/* Solo/mute reach inside a nest. A solo naming the nest itself is satisfied
+		   there: its subtree plays unnarrowed by that solo. Otherwise the solo goes
+		   down leaf-level. The parent list's own solo_/mute_ join the chain the
+		   same way, and the global EventList.solo_ is marked met (\soloMet) so
+		   shouldPlay skips it below a nest it named: EventList.solo_(\mid) hears a
+		   nested \mid whole. (A nest a mute names never gets here.) */
+		met = this.prSoloMet(inherited) or: {
+			globalSolo.notNil and: { this.prMatches(event, globalSolo) }
+		};
+		inherited = this.prReleaseSolo(inherited, event);
+		list !? {
+			inherited = this.prNarrowCtx(inherited,
+				list.solo !? { |ls| this.prMatches(event, ls).not.if { ls } },
+				list.mute)
+		};
+		outer = inherited !? { |i| i[\outer] };
 		((o.notNil) and: { event[\solo].notNil } and: { o != event[\solo] }).if {
 			"EventList: nest names both only: % and solo: % — they mean the same thing; "
 				"using only:".format(o, event[\solo]).warn
@@ -1179,13 +1195,21 @@ EventList {
 			^(solo:  s !? { s.asArray.as(Set) },
 			  mute:  m !? { m.asArray.as(Set) },
 			  outer: outer,
+			  soloMet: met.if { true },
 			  next:  inherited)
 		};
-		((inherited.isNil) and: { outer.isNil }).if { ^nil };
+		((inherited.isNil) and: { outer.isNil } and: { met.not }).if { ^nil };
 		^(solo:  inherited !? { |i| i[\solo] },
 		  mute:  inherited !? { |i| i[\mute] },
 		  outer: outer,
+		  soloMet: met.if { true },
 		  next:  inherited !? { |i| i[\next] })
+	}
+
+	// Has a nest above already satisfied the global solo?
+	*prSoloMet { |ctx|
+		ctx ?? { ^false };
+		^(ctx[\soloMet] == true) or: { this.prSoloMet(ctx[\next]) }
 	}
 
 	// `near` wins key by key; neither input is mutated and neither may be a nil-free
@@ -1331,7 +1355,8 @@ EventList {
 	// the list's own filter.
 	shouldPlay { |event, ctx|
 		^this.prPasses(event, solo, mute)
-			and: { this.prPasses(event, globalSolo, globalMute) }
+			and: { this.prPasses(event,
+				EventList.prSoloMet(ctx).not.if { globalSolo }, globalMute) }
 			and: { this.prCtxPasses(event, ctx) }
 	}
 
@@ -1358,16 +1383,34 @@ EventList {
 		  next:  ctx)
 	}
 
+	// match solo/mute tokens against BOTH the event's name and its voice, so
+	// voices (\chords, \chords2, ...) can be muted/soloed even when name is nil.
+	*prMatches { |event, set|
+		var keys = [event[\name], event[\voice]].reject(_.isNil).collect(_.asString);
+		^keys.notEmpty and: { set.any { |s| keys.any { |k| k.contains(s.asString) } } }
+	}
+
+	// ctx with every link whose solo names `event` (a nest) released, copying only
+	// what changes.
+	*prReleaseSolo { |ctx, event|
+		var next;
+		ctx ?? { ^nil };
+		next = this.prReleaseSolo(ctx[\next], event);
+		(ctx[\solo].notNil and: { this.prMatches(event, ctx[\solo]) }).if {
+			^ctx.copy.put(\solo, nil).put(\next, next)
+		};
+		^(next === ctx[\next]).if { ctx } { ctx.copy.put(\next, next) }
+	}
+
 	prPasses { |event, soloSet, muteSet|
-		// match solo/mute tokens against BOTH the event's name and its voice, so
-		// voices (\chords, \chords2, ...) can be muted/soloed even when name is nil.
 		var keys = [event[\name], event[\voice]].reject(_.isNil).collect(_.asString);
 		soloSet.notNil.if {
 			/* A nest is a container, not a voice, and usually has neither key
 			   (section() writes \section, not \name) — rejecting it would skip the
-			   section before the narrowing reached inside. Filter its children
-			   instead. Mute still applies, so muting a named section silences it. */
-			(event[\type] == \eventList).if { ^true };
+			   section before the narrowing reached inside. It passes; prNestCtx
+			   decides whether the solo narrows its children. Mute still applies,
+			   so muting a named nest silences it. */
+			(event[\type] == \eventList).if { ^this.prPasses(event, nil, muteSet) };
 			/* Ndef automation is not a source: soloing an instrument should still
 			   hear the effects it plays through move as written. Solo ignores it;
 			   mute still applies — and for an Ndef voice mute skips the AUTOMATION

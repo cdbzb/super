@@ -109,12 +109,11 @@ EventList {
 	   Each name runs its #+NAME: EventList:name block (Block.sc) when the list is
 	   missing or empty, when the block's text changed since it last ran, or with
 	   force: true. A name with no block and no built list warns, suggesting the
-	   closest #+NAME:. MyFree runs once afterwards if anything ran (blocks tend
-	   to play on load). Answers the EventList, or an Array of them for an Array
+	   closest #+NAME:. Nothing is freed afterwards, so a caller's play right
+	   after load is not cut. Answers the EventList, or an Array of them for an Array
 	   of names. Prefer EventList.block(\name) for one list. */
 	*load { |names, force = false|
 		var single = names.isKindOf(Symbol);
-		var loaded = false;
 		var lists = names.asArray.collect { |n|
 			var el = all[n], needs = force or: { el.isNil } or: { el.events.isEmpty };
 			var b = Block(this.blockName(n));
@@ -124,7 +123,6 @@ EventList {
 				   after a Block run, a changed text reruns it */
 				(needs or: { b.ranHash.notNil and: { b.code.hash != b.ranHash } }).if {
 					b.run;
-					loaded = true;
 					(all[n].isNil or: { all[n].events.isEmpty }).if {
 						("EventList.load: % ran but ".format(b) ++ "\\" ++ n ++ " is still empty").warn
 					}
@@ -135,7 +133,6 @@ EventList {
 			{ b.locate };
 			this.new(n)
 		};
-		loaded.if { fork { MyFree() } };
 		^single.if { lists[0] } { lists }
 	}
 

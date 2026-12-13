@@ -350,6 +350,22 @@ assert.(throws.({ slow.easeTo(fast, -1, 1) }), "before and after must be >= 0");
 assert.(throws.({ slow.easeTo(42, 1, 1) }), "easeTo needs another AnchorMap");
 assert.(throws.({ slow.easeTo(groove, 1, 1) }), "easeTo refuses a frame mismatch");
 
+"---- easeTo: entry and exit tempos land exactly, any q ----".postln;
+[-1, 0, 1, 2, 3].do { |q|
+	var slowIn = AnchorMap([0, 1], [0, 2], beatF, secF).fromBeat(0, 2);
+	var fastOut = AnchorMap([0, 8], [0, 4], beatF, secF);
+	var whole = slowIn.easeTo(fastOut, 0.1, 8, q: q);
+	var part = slowIn.easeTo(fastOut, 0.1, 4, q: q);
+	assertClose.(whole.tempo(1.8, 1.9), 0.5, "easeTo q %: incoming tempo untouched".format(q), 1e-9);
+	assertClose.(whole.tempo(12, 13), 2, "easeTo q %: carry past a whole-window ease is the exit tempo".format(q), 1e-9);
+	assertClose.(part.tempo(5.9995, 6), 2, "easeTo q %: the window's final piece is the exit tempo".format(q), 1e-9);
+	assertClose.(part.tempo(8, 9), 2, "easeTo q %: material after the window keeps its tempo".format(q), 1e-9);
+	assert.(whole.prEntrySlope(1.9).reciprocal.absdif(0.5) < 0.005,
+		"easeTo q %: the curve starts at the incoming tempo (within 1 percent)".format(q))
+};
+assert.(AnchorMap([0, 2], [0, 4], beatF, secF).prPinExit(1, 1).xs.size == 2,
+	"prPinExit leaves a map alone when x is not an anchor");
+
 h[\report].();
 "SUITE-DONE".postln;
 )

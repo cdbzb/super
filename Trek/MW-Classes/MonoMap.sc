@@ -897,12 +897,14 @@ AnchorMap : MonoMap {
 	// span and shifting later material; otherwise width stays fixed. High-end
 	// \carry is extended automatically. toBpm requires pinEntry and replaces w.
 	// `quantize` is ritard's, forwarded: 0 multiplies the performance in the span,
-	// 1 flattens it first (what this did before the change).
-	ritardSpan { |from, to, w, q = 2, amount = 1, pinEntry = false, toBpm, quantize = 0|
+	// 1 flattens it first (what this did before the change). `oversample` is
+	// ritard's too: linear pieces per span of the cell.
+	ritardSpan { |from, to, w, q = 2, amount = 1, pinEntry = false, toBpm, quantize = 0,
+		oversample = 32|
 		var shaped;
 		var grown = this.extendTo(to);
 		(grown !== this).if {
-			^grown.ritardSpan(from, to, w, q, amount, pinEntry, toBpm, quantize)
+			^grown.ritardSpan(from, to, w, q, amount, pinEntry, toBpm, quantize, oversample)
 		};
 		this.prCheckSpan(from, to, \ritardSpan);
 		toBpm.notNil.if {
@@ -927,7 +929,7 @@ AnchorMap : MonoMap {
 			w = (toBpm / 60) * this.prSlopeBefore(from)
 		};
 		shaped = this.transformSpan(from, to, { |cell|
-			cell.ritard(w, q, amount, quantize: quantize) });
+			cell.ritard(w, q, amount, oversample, quantize) });
 		pinEntry.not.if { ^shaped };
 		// amount 0 is identity for the entire edit, including pinEntry.
 		(amount == 0).if { ^shaped };
@@ -937,15 +939,30 @@ AnchorMap : MonoMap {
 				.format(from, to).warn;
 			^shaped
 		};
-		// Slope is sec/beat, so this ratio matches the shaped entry to the incoming tempo.
-		^shaped.prStretchSpan(from, to,
-			this.prSlopeBefore(from) / shaped.prSlopeAfter(from))
+		/* Slope is sec/beat, so this ratio matches the shaped entry to the incoming
+		   tempo. On a flattened base (quantize 1) the entry is the curve's own
+		   starting slope, projected back from its first two pieces: a piece's slope
+		   is the curve's mean over that piece, and pinning that mean left a steep
+		   curve (q >= 2) entering slow and missing its exit tempo by several
+		   percent. With rubato in the base the pieces are not one smooth curve, so
+		   the first piece is matched as before. */
+		shaped = shaped.prStretchSpan(from, to, this.prSlopeBefore(from) / (quantize >= 1).if {
+			shaped.prEntrySlope(from) } { shaped.prSlopeAfter(from) });
+		/* The last piece is the curve's mean over that piece, short of the exit
+		   tempo. With the entry pinned and the full curve applied to a flat base,
+		   the exit is known exactly (entry tempo times w): end on a short piece at
+		   that slope so \carry, or the material after the span, continues from the
+		   true exit tempo. */
+		((quantize >= 1) and: { amount == 1 } and: { w.notNil }).if {
+			shaped = shaped.prPinExit(to, this.prSlopeBefore(from) / w)
+		};
+		^shaped
 	}
 
 	// Concatenate maps and smooth their tempo seam over `before` and `after`.
 	// `other` is treated as a shape and rebound to this map's axes; dimensions
 	// must still be beat -> sec. `w` defaults to the outside-tempo ratio.
-	easeTo { |other, before = 1, after = 0, q = 2, amount = 1, w|
+	easeTo { |other, before = 1, after = 0, q = 2, amount = 1, w, oversample = 32|
 		var joined, join, lo, hi, dx, dy;
 		(other.isKindOf(MonoMap).not and: { other.respondsTo(\asMonoMap) }).if {
 			other = other.asMonoMap
@@ -1002,7 +1019,7 @@ AnchorMap : MonoMap {
 		// Fit from tempos outside the region being reshaped.
 		w = w ?? { joined.prSlopeBefore(lo) / joined.prSlopeAfter(hi) };
 		// Flatten the window first; otherwise the existing seam is scaled, not removed.
-		^joined.ritardSpan(lo, hi, w, q, amount, true, quantize: 1)
+		^joined.ritardSpan(lo, hi, w, q, amount, true, quantize: 1, oversample: oversample)
 	}
 
 	// Multiply the beat numbering by `k`, leaving performed times alone: tempo scales
@@ -1148,6 +1165,37 @@ AnchorMap : MonoMap {
 		^this.prSlope(min(max((i ? (xs.size - 1)) - 1, 0), xs.size - 2))
 	}
 	prSlope { |i| ^(ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]) }
+	/* End the piece arriving at anchor x on a short final piece of the given
+	   slope (sec/beat), keeping x's time: an anchor goes in just before x. The
+	   piece is 1/100 of the arriving piece, at most 1e-3 beats. Answers the
+	   receiver when x is not an anchor or the piece would not stay increasing. */
+	prPinExit { |x, slope|
+		var i = xs.detectIndex { |v| (v - x).abs <= (1e-9 * max(1.0, x.abs)) };
+		var d, yIn, newXs, newYs;
+		(i.isNil or: { i < 1 } or: { slope.isNumber.not } or: { slope <= 0 }).if { ^this };
+		d = min(1e-3, (xs[i] - xs[i - 1]) * 0.01);
+		yIn = ys[i] - (d * slope);
+		(yIn <= ys[i - 1]).if { ^this };
+		newXs = xs.copy.insert(i, xs[i] - d);
+		newYs = ys.copy.insert(i, yIn);
+		^AnchorMap(newXs, newYs, fromFrame, toFrame, extendBelow, extendAbove)
+	}
+	/* Slope at x looking right, read from the curve rather than one piece: the
+	   first two pieces' mean slopes sit at their midpoints, and a straight line
+	   through them is extended back to x: second-order on a sampled smooth
+	   curve, meaningless across rubato. Falls back to the piece slope when there
+	   is no second piece, and never answers a non-positive slope. */
+	prEntrySlope { |x|
+		var i = xs.detectIndex { |v| v > (x + 1e-9) };
+		var s1, s2, m1, m2, s0;
+		(i.isNil or: { i < 1 } or: { (i + 1) >= xs.size }).if { ^this.prSlopeAfter(x) };
+		s1 = this.prSlope(i - 1);
+		s2 = this.prSlope(i);
+		m1 = (xs[i - 1] + xs[i]) * 0.5;
+		m2 = (xs[i] + xs[i + 1]) * 0.5;
+		s0 = s1 + ((s1 - s2) * (m1 - x) / (m2 - m1));
+		^(s0 > 0).if { s0 } { s1 }
+	}
 	// binary search: greatest i with a[i] <= x, in 0..size-2
 	prSegment { |a, x|
 		var lo = 0, hi = a.size - 2, mid;

@@ -366,6 +366,39 @@ assert.(throws.({ slow.easeTo(groove, 1, 1) }), "easeTo refuses a frame mismatch
 assert.(AnchorMap([0, 2], [0, 4], beatF, secF).prPinExit(1, 1).xs.size == 2,
 	"prPinExit leaves a map alone when x is not an anchor");
 
+"---- easeTo flatten: keep the rubato, ease its mean tempo ----".postln;
+{
+	var cellA = AnchorMap([0, 2, 4], [0, 1, 5], beatF, secF);
+	var a = MapSeq(cellA, 4), b = MapSeq(AnchorMap([0, 2, 4], [0, 1, 5] / 2, beatF, secF), 4);
+	var keep = a.easeTo(b, 5, 5, 1, flatten: 0);
+	var flat = a.easeTo(b, 5, 5, 1);
+	assertClose.(a.prSeamSlopeOut, 1.25, "MapSeq seam out is the last cell period (5 s / 4 beats)", 1e-12);
+	assertClose.(b.prSeamSlopeIn, 0.625, "MapSeq seam in is the first cell period", 1e-12);
+	assertClose.(cellA.prSeamSlopeIn(1), 0.5, "an AnchorMap's seam reads the piece `after` units in", 1e-12);
+	assertClose.(keep.tempo(0, 8), 0.8, "flatten 0: the receiver before the window is untouched", 1e-9);
+	assertClose.(keep.tempo(1.9, 2), a.bake.tempo(1.9, 2), "flatten 0: its pattern too", 1e-9);
+	assertClose.(keep.tempo(11, 11.01), 0.5, "flatten 0: the window enters at the incoming piece tempo", 0.005);
+	assertClose.(keep.tempo(keep.xs.last - 8, keep.xs.last), 1.6, "flatten 0: after the window, other's mean tempo", 1e-9);
+	assertClose.(keep.tempo(22, 24), 1.0, "flatten 0: and other's pattern, slow piece", 1e-9);
+	assertClose.(keep.tempo(24, 26), 4.0, "flatten 0: and fast piece", 1e-9);
+	assert.((keep.tempo(12, 14) / keep.tempo(14, 16)) > 2.5,
+		"flatten 0: the pattern's fast/slow alternation survives inside the window");
+	assert.((flat.tempo(12, 14) / flat.tempo(14, 16)) < 1.2,
+		"flatten 1: the window is straightened (no alternation)");
+	assertClose.(a.easeTo(b, 5, 5, 1, flatten: 0.5).tempo(0, 8), 0.8, "flatten 0.5 leaves outside the window alone", 1e-9);
+	assertArr.(a.easeTo(b, 5, 5, 1, amount: 0, flatten: 0).ys, a.bake.easeTo(b.bake, 5, 5, 1, amount: 0, flatten: 0).ys,
+		"flatten 0 with amount 0 is the plain join");
+	assert.(throws.({ a.easeTo(b, 5, 5, flatten: 2) }), "flatten outside [0, 1] is refused");
+	assert.(throws.({ MapSeq(cellA, inf).easeTo(b, 5, 5) }), "an infinite MapSeq cannot ease");
+}.value;
+"---- flatten is ritard's quantize ----".postln;
+{
+	var m = AnchorMap([0, 1, 2, 3, 4], [0, 0.6, 1.0, 1.7, 2.0], beatF, secF);
+	assertArr.(m.ritard(0.5, 2, 1, 32, flatten: 1).ys, m.ritard(0.5, 2, 1, 32, 1).ys, "ritard flatten: == quantize:");
+	assertArr.(m.ritardSpan(1, 3, 0.5, flatten: 1).ys, m.ritardSpan(1, 3, 0.5, quantize: 1).ys, "ritardSpan flatten: == quantize:");
+	assertArr.(m.ritard(0.5, 2, 1, 32, 1, flatten: 0).ys, m.ritard(0.5, 2, 1, 32, 0).ys, "flatten wins over quantize");
+}.value;
+
 h[\report].();
 "SUITE-DONE".postln;
 )

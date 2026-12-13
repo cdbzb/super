@@ -30,7 +30,7 @@
 				var event, previewOffset;
 				(maxEvents.notNil and: { i >= maxEvents }).if { break.value };
 				(beat > maxWhen).if { break.value };
-				event = stream.next(());
+				event = this.prNextAtBeat(stream, (), beat);
 				event.isNil.if { break.value };
 				event.put(\when, beat);
 				eventName !? { event.put(\name, eventName) };
@@ -59,6 +59,19 @@
 			}
 		};
 		^this
+	}
+
+	/*
+	 Pull one event with the clock reading `beat`. A pattern is drained all at
+	 once, so the calling thread's time never moves, and time-reading patterns
+	 (Pstep, Pseg, Penv, Ptime: anything on thisThread.beats/endBeat) would sit
+	 on their first step forever. The pull runs in a throwaway Routine whose
+	 time is set to the event's beat; the stream's own routine copies its
+	 parent's time each time it is resumed, so it sees the list's beat. Only
+	 the pull is time-shifted: dispatch and preview still run on real time.
+	*/
+	prNextAtBeat { |stream, inval, beat|
+		^Routine { thisThread.beats = beat; stream.next(inval).yield }.next
 	}
 
 	/*
@@ -99,7 +112,7 @@
 				(beat > maxWhen).if { break.value };
 				// PmonoArtic reads inherited \sustain/\legato/\stretch while its
 				// stream is running; use the same default prototype as a player.
-				event = stream.next(Event.default);
+				event = this.prNextAtBeat(stream, Event.default, beat);
 				event.isNil.if { break.value };
 				step = event[\dur] ? 1;
 				event[\when] = beat;

@@ -834,7 +834,13 @@ assert.(h[\maxErrOver].(-1, 6, { |b| (elT.tempoMap.timeAt(b) - tmPass.timeAt(b))
 assertClose.(elT.t0, 5, "the curved map's t0 moves to the list");
 // refusals
 assert.(throws.({ elT.tempoMap = fm }), "a FunctionMap is refused (freeze it with .sample(n))");
-assert.(throws.({ elT.tempoMap = AffineMap(2, 0, beatF, secF) }), "a total AffineMap is refused");
+elT.tempoMap = AffineMap(2, 0.5, beatF, secF);
+assert.(elT.tempoMap.isKindOf(AnchorMap), "an AffineMap clock is stored as anchors");
+assertClose.(elT.tempoMap.timeAt(10), 20, "an AffineMap clock keeps its scale past the anchors", 1e-12);
+assertClose.(elT.t0, 0.5, "an AffineMap clock's offset becomes t0", 1e-12);
+elT.tempoMap = AffineMap(2, 0, beatF, beatF) >> AffineMap(0.5, 0, beatF, secF);
+assertClose.(elT.tempoMap.timeAt(3), 3, "an all-affine chain is accepted as a clock", 1e-12);
+assert.(throws.({ elT.tempoMap = AffineMap(2, 0, beatF, beatF) }), "a beat -> beat AffineMap is refused");
 assert.(throws.({ elT.tempoMap = AnchorMap([0, 1], [0, 2], beatF, beatF) }),
 	"a beat -> beat map is refused");
 assert.(throws.({ elT.tempoMap = 42 }), "a non-map is refused");
@@ -869,6 +875,36 @@ elS = EventList.new;
 elS.tempoMap = AnchorMap([0, 2, 4], [0, 1, 4], beatF, secF);
 assertClose.(elS.tempoMap.scaleBeats(0.5).scaleTempo(2).fromBeat(0, 1).timeAt(1), 0.5,
 	"a list clock chains scaleBeats into scaleTempo and fromBeat", 1e-12);
+
+// ---- AffineMap.asAnchorMap, + and * on maps, Env.asAnchorMap ----
+ad = AffineMap(2, 1, beatF, secF).asAnchorMap(0, 4);
+assertArr.(ad.xs, [0, 4], "asAnchorMap anchors at lo and hi");
+assertArr.(ad.ys, [1, 9], "asAnchorMap reads the line at lo and hi");
+assertClose.(ad.at(-3), -5, "asAnchorMap carries the line below", 1e-12);
+assert.((ad.fromFrame == beatF) and: { ad.toFrame == secF }, "asAnchorMap keeps frames");
+assert.(throws.({ AffineMap(2, 1).asAnchorMap(1, 1) }), "asAnchorMap refuses lo >= hi");
+sp = m1 + 3;
+assert.(sp.isKindOf(AnchorMap), "AnchorMap + c stays an AnchorMap");
+assertArr.(sp.ys, [3, 4, 7], "AnchorMap + c shifts the outputs");
+assertArr.(sp.xs, m1.xs, "AnchorMap + c leaves the inputs");
+assert.((sp.toFrame == m1.toFrame) and: { sp.extendAbove == m1.extendAbove }, "+ keeps frames and policy");
+assertArr.((m1 * 2).ys, [0, 2, 8], "AnchorMap * k scales the outputs");
+assertClose.((aff + 1).at(3), 8, "AffineMap + c", 1e-12);
+assertClose.((aff * 3).at(3), 21, "AffineMap * k scales scale and offset", 1e-12);
+assert.((aff * 3).isKindOf(AffineMap), "AffineMap * k stays affine");
+assert.(throws.({ m1 * 0 }), "* refuses k <= 0");
+assert.(throws.({ m1 * -1 }), "* refuses a negative k");
+assert.(throws.({ m1 + \x }), "+ refuses a non-number");
+fmT = FunctionMap({ |x| x * x }, { |y| y.sqrt }, [0, 4], beatF, secF);
+assertClose.((fmT + 2).at(3), 11, "a FunctionMap + c chains symbolically", 1e-12);
+assertClose.((fmT * 2).invAt(18), 3, "a FunctionMap * k inverts through the chain", 1e-9);
+tEnvC = Env([0.5, 1, 3], [2, 2]).asAnchorMap(\beat, \sec);
+assertArr.(tEnvC.xs, [0, 2, 4], "Env.asAnchorMap: times become xs from 0");
+assertArr.(tEnvC.ys, [0.5, 1, 3], "Env.asAnchorMap: levels become ys");
+assert.(tEnvC.mapsDimensions(\beat, \sec), "Env.asAnchorMap takes frames");
+assertClose.(tEnvC.at(5), 4, "Env.asAnchorMap carries the end slope (Env.at would clamp)", 1e-12);
+assert.(throws.({ Env([0, 1, 2], [1, 1], \exp).asAnchorMap }), "Env.asAnchorMap refuses a curved env");
+assert.(throws.({ Env([0, 1, 1], [1, 1]).asAnchorMap }), "Env.asAnchorMap refuses a flat segment");
 
 (h[\report].() == 0).if { 0.exit } { 1.exit };
 )

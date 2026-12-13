@@ -1703,17 +1703,24 @@ EventList {
 				map.curved.if {
 					/* the curve lives in invEnv's breakpoints (beat -> performed
 					   time); read them as anchors, exact at any oversample */
-					AnchorMap([0] ++ map.invEnv.times.integrate,
-						map.invEnv.levels + map.t0, \beat, \sec)
+					map.invEnv.asAnchorMap(\beat, \sec) + map.t0
 				} { map.asMonoMap(origin: \absolute) }
 			}
 			{ map.isKindOf(TempoMap) } { map.asMonoMap }
 			{ Error("EventList.tempoMap_: % is not a tempo map (expected an AnchorMap, "
 				"another MonoMap, a MIDIItemTempoMap or a TempoMap)".format(map.class)).throw };
-		(m.isKindOf(AnchorMap) and: { m.mapsDimensions(\beat, \sec) }).not.if {
-			Error(("EventList.tempoMap_: a list clock is a concrete beat -> sec map; "
-				"% (% -> %) is not. Freeze a symbolic map with .sample(n), or bind "
-				"the axes with withFrames(\\beat, \\sec)").format(m.class,
+		/* a constant tempo (an AffineMap, or a chain that bakes to one) becomes
+		   the same line as anchors at beats 0 and 1: exact under \carry, and its
+		   offset becomes the list's t0 below */
+		m.isKindOf(AffineMap).if { m = m.asAnchorMap(0, 1) };
+		m.isKindOf(AnchorMap).not.if {
+			Error(("EventList.tempoMap_: a list clock needs anchors, and % stayed "
+				"symbolic under bake. Freeze a FunctionMap with .sample(n), or give "
+				"a MapSeq finite repeats").format(m.class)).throw
+		};
+		m.mapsDimensions(\beat, \sec).not.if {
+			Error(("EventList.tempoMap_: a list clock maps beat -> sec, this one maps "
+				"% -> %. Bind the axes with withFrames(\\beat, \\sec)").format(
 					m.fromFrame.dimension, m.toFrame.dimension)).throw
 		};
 		^m

@@ -80,6 +80,30 @@ MonoMap {
 	// f >> g : apply f, then g. Dimension-checked in ComposedMap's constructor.
 	>> { |outer| ^ComposedMap([this, outer]) }
 
+	/* Output-side arithmetic: (m + c).at(x) == m.at(x) + c and
+	   (m * k).at(x) == m.at(x) * k, k > 0 so the map stays increasing. Input-side
+	   shifts are place's job. The generic form chains an AffineMap on the output
+	   axis and bakes; AnchorMap and AffineMap fold it into their own data. Only
+	   map + number and map * number: a number on the left is not supported. */
+	+ { |c|
+		^(this >> AffineMap(1, this.prOutputNumber(c, '+'), toFrame, toFrame)).bake
+	}
+	* { |k|
+		^(this >> AffineMap(this.prOutputScale(k), 0, toFrame, toFrame)).bake
+	}
+	prOutputNumber { |c, op|
+		c.isNumber.not.if {
+			Error("%: % needs a Number, got %".format(this.class, op, c)).throw
+		};
+		^c
+	}
+	prOutputScale { |k|
+		(this.prOutputNumber(k, '*') <= 0).if {
+			Error("%: * needs k > 0 to stay increasing, got %".format(this.class, k)).throw
+		};
+		^k
+	}
+
 	// Concatenate two finite maps. `other` is treated as a shape and may be a
 	// legacy map supported by asMonoMap. Composition uses >> instead.
 	// MapSeq lays its cells out from (0, 0), so a Number origin moves by where
@@ -237,6 +261,19 @@ AffineMap : MonoMap {
 	slope { |from, to| ^scale }
 	inverse { ^AffineMap(scale.reciprocal, offset.neg / scale, toFrame, fromFrame) }
 	withFrames { |fromFrame, toFrame| ^AffineMap(scale, offset, fromFrame, toFrame) }
+	/* The same line as two anchors at x = lo and hi. Under \carry on both ends
+	   the result agrees with this map everywhere, but it now reports a finite
+	   domain [lo, hi]: use it only where anchors are needed (a list clock),
+	   never where a total map means something (MapSeq cells, ++). */
+	asAnchorMap { |lo = 0, hi = 1|
+		(hi <= lo).if {
+			Error("AffineMap.asAnchorMap: need lo < hi, got % and %".format(lo, hi)).throw
+		};
+		^AnchorMap([lo, hi], [this.at(lo), this.at(hi)], fromFrame, toFrame, \carry, \carry)
+	}
+	// output-side arithmetic folds into the coefficients
+	+ { |c| ^AffineMap(scale, offset + this.prOutputNumber(c, '+'), fromFrame, toFrame) }
+	* { |k| ^AffineMap(scale * this.prOutputScale(k), offset * k, fromFrame, toFrame) }
 	printOn { |stream|
 		stream << "AffineMap(" << scale << ", " << offset << ")"
 	}
@@ -345,6 +382,15 @@ AnchorMap : MonoMap {
 		^prInverse ?? {
 			prInverse = AnchorMap(ys, xs, toFrame, fromFrame, extendBelow, extendAbove)
 		}
+	}
+	// output-side arithmetic folds into the anchors; extension policy kept
+	+ { |c|
+		^AnchorMap(xs, ys + this.prOutputNumber(c, '+'), fromFrame, toFrame,
+			extendBelow, extendAbove)
+	}
+	* { |k|
+		^AnchorMap(xs, ys * this.prOutputScale(k), fromFrame, toFrame,
+			extendBelow, extendAbove)
 	}
 	withFrames { |fromFrame, toFrame|
 		^AnchorMap(xs, ys, fromFrame, toFrame, extendBelow, extendAbove)

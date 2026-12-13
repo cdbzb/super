@@ -127,4 +127,18 @@
 	// f <> g — same spelling as AbstractFunction composition: (f <> g).at(t) == f.at(g.at(t))
 	<> { |inner| ^this.compose(inner) }
 	o { |inner| ^this.compose(inner) }
+
+	/* The env as an AnchorMap: breakpoint times are xs (from 0), levels are
+	   ys. Exact on \lin; a curved env is refused rather than baked silently
+	   (call bakeLinear(n) first). Levels must strictly increase and no
+	   segment may have zero length: AnchorMap rejects flats and jumps. The
+	   default \carry extension continues the end slopes, where Env.at clamps. */
+	asAnchorMap { |fromFrame, toFrame, extendBelow, extendAbove|
+		this.isLinearShaped.not.if {
+			Error("Env.asAnchorMap: curves % are not linear; call bakeLinear(n) "
+				"first to sample them".format(curves)).throw
+		};
+		^AnchorMap([0] ++ times.integrate, levels, fromFrame, toFrame,
+			extendBelow, extendAbove)
+	}
 }

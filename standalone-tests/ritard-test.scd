@@ -391,6 +391,35 @@ assert.(AnchorMap([0, 2], [0, 4], beatF, secF).prPinExit(1, 1).xs.size == 2,
 	assert.(throws.({ a.easeTo(b, 5, 5, flatten: 2) }), "flatten outside [0, 1] is refused");
 	assert.(throws.({ MapSeq(cellA, inf).easeTo(b, 5, 5) }), "an infinite MapSeq cannot ease");
 }.value;
+"---- easeTo flatten < 1: the pattern morphs with the tempo ----".postln;
+{
+	var flatA = MapSeq(AnchorMap([0, 2, 4], [0, 1, 2], beatF, secF), 4);
+	var grooveB = MapSeq(AnchorMap([0, 2, 4], [0, 1, 3], beatF, secF), 14);
+	var cellRange = { |m, c|
+		var ts = (c, c + 0.0625 .. c + 3.95).collect { |x| m.tempo(x, x + 0.03) };
+		[ts.minItem, ts.maxItem]
+	};
+	var m0 = flatA.easeTo(grooveB, 5, 15, 1, flatten: 0);
+	var mBaked = flatA.easeTo(grooveB.bake, 5, 15, 1, flatten: 0);
+	var mHalf = flatA.easeTo(grooveB, 5, 15, 1, flatten: 0.5);
+	var mins = (8, 12 .. 32).collect { |c| cellRange.(m0, c)[0] };
+	assert.(mins.doAdjacentPairs { |p, q| (q > (p + 1e-9)).if { ^false } }; true,
+		"morph: the groove's slow piece deepens steadily across the window");
+	assertClose.(cellRange.(m0, 4)[0], 2.0, "morph: before the window, no groove", 1e-9);
+	assertClose.(cellRange.(m0, 36)[0], 1.0, "morph: after the window, other's full groove (slow)", 1e-9);
+	assertClose.(cellRange.(m0, 36)[1], 2.0, "morph: after the window, other's full groove (fast)", 1e-9);
+	assertClose.(m0.tempo(36, 40), 4 / 3, "morph: after the window, other's mean tempo", 1e-9);
+	// fast piece [12, 14] vs slow piece [14, 16] of other's cycle, extended back before the join
+	assert.((m0.tempo(13, 13.01) / m0.tempo(15, 15.01)) > 1.1,
+		"morph: a MapSeq other's cycle reaches back before the join");
+	assert.((mBaked.tempo(13, 13.01) / mBaked.tempo(15, 15.01)) < 1.06,
+		"morph: a baked other has no groove before the join (only the mean eases)");
+	assertClose.(mHalf.tempo(11, 11.001), 2.0, "flatten 0.5: entry continuous (taper is 0 at the edge)", 0.002);
+	assertClose.(mHalf.tempo(30.999, 31), m0.tempo(30.999, 31), "flatten 0.5: exit continuous", 1e-4);
+	assert.((cellRange.(mHalf, 20)[1] - cellRange.(mHalf, 20)[0])
+		< (cellRange.(m0, 20)[1] - cellRange.(m0, 20)[0]), "flatten 0.5: shallower groove mid-window");
+}.value;
+
 "---- flatten is ritard's quantize ----".postln;
 {
 	var m = AnchorMap([0, 1, 2, 3, 4], [0, 0.6, 1.0, 1.7, 2.0], beatF, secF);

@@ -984,16 +984,26 @@ AnchorMap : MonoMap {
 	}
 
 	/* Concatenate maps and smooth their tempo seam over `before` and `after`.
-	   `other` must be a beat -> sec map. `w` defaults to the seam-tempo ratio:
-	   the pieces just outside the window, or a MapSeq's cell period on that
-	   side (exact mean tempo, unbiased by the rubato inside the cell).
-	   `flatten` 1 (default) straightens the window, so its rubato goes; 0 keeps
-	   the rubato and multiplies the curve onto it, after first removing the
-	   tempo step at the seam (other's side rescaled to this side's tempo);
-	   in between keeps that much. */
+	   `other` must be a beat -> sec map. `w` (exit / entry tempo) defaults to the
+	   ratio of the seam tempos.
+	   `flatten` 1 (default) straightens the window and fits w from the pieces
+	   just outside it (a MapSeq's cell period on that side).
+	   Below 1 the window MORPHS: each side splits into a mean tempo and a
+	   pattern (its pieces relative to that mean). The mean eases by the curve;
+	   the pattern crossfades from this side's to other's as the tempo moves, so
+	   a groove grows in (or turns into the other groove) instead of switching
+	   at the join. A MapSeq side extends its cycle across the whole window; a
+	   baked side has a pattern only on its own side of the join. Means are a
+	   MapSeq's cell period, else the mean over the window's part on that side.
+	   `flatten` scales the pattern depth mid-window, tapering to full depth at
+	   both edges (a raised cosine), so neither edge steps. */
 	easeTo { |other, before = 1, after = 0, q = 2, amount = 1, w, oversample = 32,
 		flatten = 1|
-		var joined, join, lo, hi, dx, dy, otherSeam;
+		^this.prEaseTo(other, before, after, q, amount, w, oversample, flatten, nil)
+	}
+	// seqA: the MapSeq this map was baked from (MapSeq.easeTo), else nil
+	prEaseTo { |other, before, after, q, amount, w, oversample, flatten, seqA|
+		var joined, join, lo, hi, dx, dy, seqB, mA, mB, rA, rB, bps, pA, pB;
 		(other.isKindOf(MonoMap).not and: { other.respondsTo(\asMonoMap) }).if {
 			other = other.asMonoMap
 		};
@@ -1001,7 +1011,7 @@ AnchorMap : MonoMap {
 			Error("AnchorMap.easeTo: flatten must be in [0, 1], got %".format(flatten)).throw
 		};
 		// read before baking: the cell period is gone once the MapSeq is anchors
-		other.isKindOf(MapSeq).if { otherSeam = other.prSeamSlopeIn(after) };
+		other.isKindOf(MapSeq).if { seqB = other };
 		(other.isKindOf(AnchorMap).not and: { other.isKindOf(MonoMap) }).if {
 			other = other.bake
 		};
@@ -1051,57 +1061,97 @@ AnchorMap : MonoMap {
 		join = xs.last;
 		lo = join - before;
 		hi = join + after;
-		// Fit from tempos outside the region being reshaped.
-		w = w ?? { joined.prSlopeBefore(lo) / (otherSeam ?? { joined.prSlopeAfter(hi) }) };
 		/* Flattening the whole window removes the seam step with the rubato;
 		   this path (and its exact entry/exit pins) is unchanged. */
 		(flatten >= 1).if {
+			w = w ?? {
+				(seqA !? { seqA.prSeamSlopeOut } ?? { joined.prSlopeBefore(lo) })
+				/ (seqB !? { seqB.prSeamSlopeIn } ?? { joined.prSlopeAfter(hi) })
+			};
 			^joined.ritardSpan(lo, hi, w, q, amount, true, quantize: 1, oversample: oversample)
 		};
+		// side means: cell period, else the window's part on that side, else the edge piece
+		mA = seqA !? { seqA.prSeamSlopeOut } ?? {
+			(before > 0).if { (joined.at(join) - joined.at(lo)) / before }
+				{ joined.prSlopeBefore(lo) } };
+		mB = seqB !? { seqB.prSeamSlopeIn } ?? {
+			(after > 0).if { (joined.at(hi) - joined.at(join)) / after }
+				{ joined.prSlopeAfter(hi) } };
+		w = w ?? { mA / mB };
 		(amount == 0).if { ^joined };
+		pA = this.prEasePattern(seqA, joined, xs.first, join, mA, lo, hi, true);
+		pB = this.prEasePattern(seqB, joined, join, join, mB, lo, hi, false);
+		rA = pA[0]; rB = pB[0]; bps = pA[1] ++ pB[1];
 		^joined.transformSpan(lo, hi, { |cell|
-			cell.prEaseCell(join, w, q, amount, flatten, oversample) })
+			cell.prMorphCell(w, q, amount, flatten, oversample, mA, rA, rB, bps) })
 	}
 
-	/* easeTo's window when rubato is kept. Unlike ritard there is no height
-	   normalization and no stretch afterwards: the curve's slope multiplier is
-	   1 at the entry and 1/w at the exit, so the entry runs at the incoming
-	   tempo and the exit lands on other's own pieces by construction; the
-	   output width changes and later material moves (transformSpan ripples it).
-	   1. seam step: other's side (from joinX on) is rescaled by w, so the
-	      window's mean tempo is continuous and its pattern untouched
-	   2. flatten: blend that toward a straight line by `flatten`
-	   3. curve: each piece's duration times the mean of 1/v over the piece
-	   4. amount blends from the unedited window; at 1 the window ends on a
-	      short piece at the exact exit slope (prPinExit). */
-	prEaseCell { |joinX, w, q, amount, flatten, oversample|
-		var x0 = xs.first, x1 = xs.last, y0 = ys.first, span = x1 - x0;
-		var norm, base, allXs, vs, baseYs, origYs, cum, newYs, out;
-		norm = case
-			{ joinX <= x0 } { this.prScaledY(w) }
-			{ joinX >= x1 } { this }
-			{ this.transformSpan(joinX, x1, { |c| c.prScaledY(w) }) };
-		base = (flatten > 0).if { norm.prQuantizeAll(flatten) } { norm };
-		allXs = (0 .. ((xs.size - 1) * oversample)).collect { |i|
-			x0 + (span * i / ((xs.size - 1) * oversample))
+	/* [ratio function, breakpoints] for one side's pattern: piece slope / mean.
+	   A MapSeq repeats its cycle from `origin` across the window (the cycle
+	   phase is kept); a baked side has its pieces on its own side of the join
+	   (before it for this side, after it for other) and no pattern (1) beyond. */
+	prEasePattern { |seq, joined, origin, join, mean, lo, hi, isBefore|
+		var cyc, period, c0, bps = [], k, kEnd;
+		seq.isNil.if {
+			^[{ |x|
+				((x < join) == isBefore).if { joined.prSlopeAt(x) / mean } { 1 }
+			}, joined.xs.select { |x| (x > lo) and: { x < hi } }]
 		};
-		allXs = (allXs ++ base.xs).sort;
+		cyc = MapSeq(seq.cells, 1, seq.fromFrame, seq.toFrame).bake;
+		c0 = cyc.xs.first;
+		period = cyc.xs.last - c0;
+		k = ((lo - origin) / period).floor;
+		kEnd = ((hi - origin) / period).ceil;
+		while { k <= kEnd } {
+			bps = bps ++ (cyc.xs - c0 + origin + (k * period));
+			k = k + 1
+		};
+		^[{ |x| cyc.prSlopeAt(((x - origin) % period) + c0) / mean },
+			bps.select { |x| (x > lo) and: { x < hi } }]
+	}
+
+	/* One window of easeTo's morph (flatten < 1). Slope at x:
+	     mA * r(x) / v(u)
+	   v: the ritard curve, 1 at the entry and w at the exit, so the mean runs
+	   from this side's tempo to other's. r: the pattern, 1 + d * ((1 - c) *
+	   (rA - 1) + c * (rB - 1)), where c = (v - 1) / (w - 1) is how far the tempo
+	   has moved (u when w == 1) and d = 1 - flatten * (1 - cos 2pi u) / 2.
+	   At the entry that is this side's own slope, at the exit other's, so both
+	   edges are continuous. No normalization: the window's output width is
+	   what it is, and transformSpan ripples later material. Pieces split at
+	   every pattern breakpoint; within a piece r is read at the midpoint and
+	   1/v by trapezoid. amount blends from the unedited window; at 1 the
+	   window ends on a short piece at the exact exit slope. */
+	prMorphCell { |w, q, amount, flatten, oversample, mA, rA, rB, bps|
+		var x0 = xs.first, x1 = xs.last, y0 = ys.first, span = x1 - x0;
+		var n = (xs.size - 1) * oversample;
+		var allXs, vs, cum, origYs, newYs, out, ratioAt;
+		ratioAt = { |x, u|
+			var v = this.prRitardV(u, w, q);
+			var c = ((w - 1).abs < 1e-9).if { u } { (v - 1) / (w - 1) };
+			var d = 1 - (flatten * (1 - cos(2pi * u)) * 0.5);
+			1 + (d * (((1 - c) * (rA.(x) - 1)) + (c * (rB.(x) - 1))))
+		};
+		allXs = (0 .. n).collect { |i| x0 + (span * i / n) };
+		allXs = (allXs ++ xs ++ bps).select { |x| (x >= x0) and: { x <= x1 } }.sort;
 		allXs = allXs.select { |x, i|
 			(i == 0) or: { (x - allXs[i - 1]) > (1e-12 * max(1.0, x.abs)) }
 		};
 		allXs[0] = x0; allXs[allXs.size - 1] = x1;
 		vs = allXs.collect { |x| this.prRitardV((x - x0) / span, w, q) };
-		baseYs = allXs.collect { |x| base.prAnchorY(x) };
-		origYs = allXs.collect { |x| this.prAnchorY(x) };
 		cum = Array(allXs.size).add(0.0);
 		(allXs.size - 1).do { |i|
-			cum = cum.add(cum[i] + ((baseYs[i + 1] - baseYs[i]) * 0.5
-				* (vs[i].reciprocal + vs[i + 1].reciprocal)))
+			var xa = allXs[i], xb = allXs[i + 1], xm = (xa + xb) * 0.5;
+			cum = cum.add(cum[i] + (mA * ratioAt.(xm, (xm - x0) / span) * (xb - xa)
+				* 0.5 * (vs[i].reciprocal + vs[i + 1].reciprocal)))
 		};
+		origYs = allXs.collect { |x| this.prAnchorY(x) };
 		newYs = cum.collect { |c, i| (origYs[i] * (1 - amount)) + ((y0 + c) * amount) };
 		newYs[0] = y0;
 		out = AnchorMap(allXs, newYs, fromFrame, toFrame, extendBelow, extendAbove);
-		(amount == 1).if { out = out.prPinExit(x1, base.prSlopeBefore(x1) / w) };
+		(amount == 1).if {
+			out = out.prPinExit(x1, mA * rB.(x1 - (1e-9 * max(1.0, x1.abs))) / w)
+		};
 		^out
 	}
 
@@ -1248,6 +1298,8 @@ AnchorMap : MonoMap {
 		^this.prSlope(min(max((i ? (xs.size - 1)) - 1, 0), xs.size - 2))
 	}
 	prSlope { |i| ^(ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]) }
+	// slope of the piece containing x (right-continuous; edge pieces beyond the domain)
+	prSlopeAt { |x| ^this.prSlope(this.prSegment(xs, x)) }
 	/* End the piece arriving at anchor x on a short final piece of the given
 	   slope (sec/beat), keeping x's time: an anchor goes in just before x. The
 	   piece is 1/100 of the arriving piece, at most 1e-3 beats. Answers the
@@ -1637,19 +1689,17 @@ MapSeq : MonoMap {
 	prSeamSlopeOut { |before = 0| ^outWidths.last / inWidths.last }
 	prSeamSlopeIn { |after = 0| ^outWidths.first / inWidths.first }
 
-	/* easeTo with this sequence as the receiver: w comes from the last cell's
-	   period (and other's first cell when it is a MapSeq), then the baked
-	   anchors do the work. Needs finite repeats. */
+	/* easeTo with this sequence as the receiver: its last cell period is the
+	   entry tempo, and with flatten < 1 its cycle continues across the window
+	   so the groove can morph. Needs finite repeats. */
 	easeTo { |other, before = 1, after = 0, q = 2, amount = 1, w, oversample = 32,
 		flatten = 1|
-		var baked = this.bake, o = other;
+		var baked = this.bake;
 		baked.isKindOf(AnchorMap).not.if {
 			Error("MapSeq.easeTo: this sequence does not bake to anchors (infinite "
 				"repeats?); give it finite repeats").throw
 		};
-		(o.isKindOf(MonoMap).not and: { o.respondsTo(\asMonoMap) }).if { o = o.asMonoMap };
-		w = w ?? { this.prSeamSlopeOut(before) / o.prSeamSlopeIn(after) };
-		^baked.easeTo(other, before, after, q, amount, w, oversample, flatten)
+		^baked.prEaseTo(other, before, after, q, amount, w, oversample, flatten, this)
 	}
 
 	// Finite tilings of PL cells flatten to one AnchorMap: translate each

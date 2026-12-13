@@ -419,6 +419,25 @@ assert.(AnchorMap([0, 2], [0, 4], beatF, secF).prPinExit(1, 1).xs.size == 2,
 	assert.((cellRange.(mHalf, 20)[1] - cellRange.(mHalf, 20)[0])
 		< (cellRange.(m0, 20)[1] - cellRange.(m0, 20)[0]), "flatten 0.5: shallower groove mid-window");
 }.value;
+"---- easeTo flatten < 1: each piece eases along q, the mean stays exact ----".postln;
+{
+	var flatA = MapSeq(AnchorMap([0, 2, 4], [0, 1, 2], beatF, secF), 4);
+	// fast piece 6, slow piece 3: mean 4 against flatA's 2 (w = 2)
+	var grooveB = MapSeq(AnchorMap([0, 2, 4], [0, 1, 3] / 3, beatF, secF), 14);
+	var fastMax = { |m, c| (c, c + 0.0625 .. c + 3.95).collect { |x| m.tempo(x, x + 0.03) }.maxItem };
+	// cell [20, 24]: its fast piece [22, 24] sits at u = 0.55, where the chord 2 -> 6 reads 4.2
+	assert.(fastMax.(flatA.easeTo(grooveB, 5, 15, -1, flatten: 0), 20) < 4.0,
+		"morph q -1: the fast piece's tempo bows below its chord (convex)");
+	assert.(fastMax.(flatA.easeTo(grooveB, 5, 15, 3, flatten: 0), 20) > 4.4,
+		"morph q 3: and above it (concave)");
+	[-1, 0, 1, 2, 3].do { |q|
+		var m = flatA.easeTo(grooveB, 5, 15, q, flatten: 0);
+		var target = (0 .. 4000).collect { |i| 0.5 / AnchorMap.prRitardV(i / 4000, 2, q) };
+		target = (target.sum - (0.5 * (target.first + target.last))) / 4000 * 20;
+		assertClose.(m.at(31) - m.at(11), target,
+			"morph q %: the window lasts what the mean ease promises".format(q), 1e-3)
+	};
+}.value;
 
 "---- flatten is ritard's quantize ----".postln;
 {

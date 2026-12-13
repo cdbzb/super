@@ -989,12 +989,14 @@ AnchorMap : MonoMap {
 	   `flatten` 1 (default) straightens the window and fits w from the pieces
 	   just outside it (a MapSeq's cell period on that side).
 	   Below 1 the window MORPHS: each side splits into a mean tempo and a
-	   pattern (its pieces relative to that mean). The mean eases by the curve;
-	   the pattern crossfades from this side's to other's as the tempo moves, so
-	   a groove grows in (or turns into the other groove) instead of switching
-	   at the join. A MapSeq side extends its cycle across the whole window; a
-	   baked side has a pattern only on its own side of the join. Means are a
-	   MapSeq's cell period, else the mean over the window's part on that side.
+	   pattern (its pieces relative to that mean). Each piece eases from its
+	   period on this side to its period on other's along the q curve, so a
+	   groove grows in (or turns into the other groove) instead of switching at
+	   the join; the pieces are renormalized so the mean still follows the
+	   curve exactly and the window lasts what that mean promises. A MapSeq
+	   side extends its cycle across the whole window; a baked side has a
+	   pattern only on its own side of the join. Means are a MapSeq's cell
+	   period, else the mean over the window's part on that side.
 	   `flatten` scales the pattern depth mid-window, tapering to full depth at
 	   both edges (a raised cosine), so neither edge steps. */
 	easeTo { |other, before = 1, after = 0, q = 2, amount = 1, w, oversample = 32,
@@ -1110,27 +1112,32 @@ AnchorMap : MonoMap {
 			bps.select { |x| (x > lo) and: { x < hi } }]
 	}
 
-	/* One window of easeTo's morph (flatten < 1). Slope at x:
-	     mA * r(x) / v(u)
-	   v: the ritard curve, 1 at the entry and w at the exit, so the mean runs
-	   from this side's tempo to other's. r: the pattern, 1 + d * ((1 - c) *
-	   (rA - 1) + c * (rB - 1)), where c = (v - 1) / (w - 1) is how far the tempo
-	   has moved (u when w == 1) and d = 1 - flatten * (1 - cos 2pi u) / 2.
-	   At the entry that is this side's own slope, at the exit other's, so both
-	   edges are continuous. No normalization: the window's output width is
-	   what it is, and transformSpan ripples later material. Pieces split at
-	   every pattern breakpoint; within a piece r is read at the midpoint and
-	   1/v by trapezoid. amount blends from the unedited window; at 1 the
-	   window ends on a short piece at the exact exit slope. */
+	/* One window of easeTo's morph (flatten < 1). Every phase point eases
+	   its OWN period along the q curve, so the groove's extrema bow the way q
+	   says (convex below 1, straight at 1, concave above) even when the mean
+	   tempo does not move:
+	     raw(x, u) = pa / V(u, pa / pb)
+	     pa = mA * (1 + d * (rA(x) - 1)),  pb = mB * (1 + d * (rB(x) - 1))
+	   with mB = mA / w and d = 1 - flatten * (1 - cos 2pi u) / 2. Averaging
+	   curves of different ratios is not itself a q curve, so the result is
+	   renormalized: slope = raw * F(u), F = M / N / E, where M = mA / v(u, w)
+	   is the mean the ease promises, N the beat-weighted mean of raw over the
+	   window's actual phase pairs, and E = (M/N at u=0)^(1-u) * (M/N at
+	   u=1)^u takes out what partial cycles leave, so F is exactly 1 at both
+	   edges. Entry is this side's own slope, exit other's; transformSpan
+	   ripples later material. Pieces split at every pattern breakpoint;
+	   within a piece the ratios are read at the midpoint and the rest by
+	   trapezoid. amount blends from the unedited window; at 1 the window ends
+	   on a short piece at the exact exit slope. */
 	prMorphCell { |w, q, amount, flatten, oversample, mA, rA, rB, bps|
 		var x0 = xs.first, x1 = xs.last, y0 = ys.first, span = x1 - x0;
-		var n = (xs.size - 1) * oversample;
-		var allXs, vs, cum, origYs, newYs, out, ratioAt;
-		ratioAt = { |x, u|
-			var v = this.prRitardV(u, w, q);
-			var c = ((w - 1).abs < 1e-9).if { u } { (v - 1) / (w - 1) };
+		var n = (xs.size - 1) * oversample, mB = mA / w;
+		var allXs, us, fs, segs, segW, cum, origYs, newYs, out, raw, meanRaw, e0, e1;
+		var pieces, bumpK;
+		raw = { |ra, rb, u|
 			var d = 1 - (flatten * (1 - cos(2pi * u)) * 0.5);
-			1 + (d * (((1 - c) * (rA.(x) - 1)) + (c * (rB.(x) - 1))))
+			var pa = mA * (1 + (d * (ra - 1))), pb = mB * (1 + (d * (rb - 1)));
+			pa / this.prRitardV(u, pa / pb, q)
 		};
 		allXs = (0 .. n).collect { |i| x0 + (span * i / n) };
 		allXs = (allXs ++ xs ++ bps).select { |x| (x >= x0) and: { x <= x1 } }.sort;
@@ -1138,13 +1145,33 @@ AnchorMap : MonoMap {
 			(i == 0) or: { (x - allXs[i - 1]) > (1e-12 * max(1.0, x.abs)) }
 		};
 		allXs[0] = x0; allXs[allXs.size - 1] = x1;
-		vs = allXs.collect { |x| this.prRitardV((x - x0) / span, w, q) };
-		cum = Array(allXs.size).add(0.0);
-		(allXs.size - 1).do { |i|
+		us = allXs.collect { |x| (x - x0) / span };
+		// the window's phase pairs: [width, rA, rB] between pattern breakpoints
+		segs = [x0] ++ bps.select { |x| (x > x0) and: { x < x1 } }.sort ++ [x1];
+		segs = (segs.size - 1).collect { |i|
+			var a = segs[i], b = segs[i + 1];
+			[b - a, rA.((a + b) * 0.5), rB.((a + b) * 0.5)]
+		}.select { |s| s[0] > 0 };
+		segW = segs.sum { |s| s[0] };
+		meanRaw = { |u| segs.sum { |s| s[0] * raw.(s[1], s[2], u) } / segW };
+		fs = us.collect { |u| mA / this.prRitardV(u, w, q) / meanRaw.(u) };
+		e0 = fs.first; e1 = fs.last;
+		fs = fs.collect { |f, i| f / ((e0 ** (1 - us[i])) * (e1 ** us[i])) };
+		/* Each beat sees one phase at its own u, not the window's average at
+		   that u, which leaves a small second-order drift in the total. A bump
+		   (1 + k sin pi u), zero at both edges, takes it out: k is solved so the
+		   window lasts exactly the integral of M / E. */
+		pieces = (allXs.size - 1).collect { |i|
 			var xa = allXs[i], xb = allXs[i + 1], xm = (xa + xb) * 0.5;
-			cum = cum.add(cum[i] + (mA * ratioAt.(xm, (xm - x0) / span) * (xb - xa)
-				* 0.5 * (vs[i].reciprocal + vs[i + 1].reciprocal)))
+			var ra = rA.(xm), rb = rB.(xm), h = (xb - xa) * 0.5;
+			var ga = fs[i] * raw.(ra, rb, us[i]), gb = fs[i + 1] * raw.(ra, rb, us[i + 1]);
+			[h * (ga + gb), h * ((ga * sin(pi * us[i])) + (gb * sin(pi * us[i + 1]))),
+				h * ((fs[i] * meanRaw.(us[i])) + (fs[i + 1] * meanRaw.(us[i + 1])))]
 		};
+		bumpK = pieces.sum { |p| p[1] };
+		bumpK = (bumpK > 0).if { (pieces.sum { |p| p[2] } - pieces.sum { |p| p[0] }) / bumpK } { 0 };
+		cum = Array(allXs.size).add(0.0);
+		pieces.do { |p, i| cum = cum.add(cum[i] + p[0] + (bumpK * p[1])) };
 		origYs = allXs.collect { |x| this.prAnchorY(x) };
 		newYs = cum.collect { |c, i| (origYs[i] * (1 - amount)) + ((y0 + c) * amount) };
 		newYs[0] = y0;

@@ -301,6 +301,13 @@ assert.(throws.({ AnchorMap([0, 2], [0, 1]) ++ AffineMap(2, 0) }),
 		"AnchorMap.bs takes the extension policies");
 	assert.(AnchorMap.bs([0, 2, 4], [0, 1, 3]).q(2).mapsDimensions(\beat, \sec),
 		"AnchorMap.bs(...).q(n) is a beat -> sec MapSeq");
+	[[\bs, \beat, \sec], [\sb, \sec, \beat], [\ss, \sec, \sec], [\bb, \beat, \beat]].do { |s|
+		var a = AffineMap.perform(s[0], 2, 1);
+		assert.(a.isKindOf(AffineMap) and: { a.mapsDimensions(s[1], s[2]) },
+			"AffineMap.% maps % -> %".format(*s));
+		assertClose.(a.at(3), 7, "AffineMap.% keeps scale and offset".format(s[0]), 1e-12);
+	};
+	assert.(AffineMap.bs.at(5) == 5, "AffineMap.bs defaults to the identity line");
 }.value;
 // ---- .mq / .q (MapSeq sugar) ----
 {

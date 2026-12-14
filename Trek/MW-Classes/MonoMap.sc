@@ -295,6 +295,11 @@ AffineMap : MonoMap {
 	*new { |scale = 1, offset = 0, fromFrame, toFrame|
 		^super.new.initAffine(scale, offset, fromFrame, toFrame)
 	}
+	// framed shorthands, as on AnchorMap: AffineMap.bs(2) is 2 s per beat
+	*bs { |scale = 1, offset = 0| ^this.new(scale, offset, \beat, \sec) }
+	*sb { |scale = 1, offset = 0| ^this.new(scale, offset, \sec, \beat) }
+	*ss { |scale = 1, offset = 0| ^this.new(scale, offset, \sec, \sec) }
+	*bb { |scale = 1, offset = 0| ^this.new(scale, offset, \beat, \beat) }
 	initAffine { |aScale, anOffset, inF, outF|
 		scale = aScale; offset = anOffset;
 		(scale <= 0).if {

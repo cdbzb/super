@@ -347,6 +347,84 @@ AnchorMap : MonoMap {
 	*sb { |xs, ys, extendBelow, extendAbove| ^this.new(xs, ys, \sec, \beat, extendBelow, extendAbove) }
 	*ss { |xs, ys, extendBelow, extendAbove| ^this.new(xs, ys, \sec, \sec, extendBelow, extendAbove) }
 	*bb { |xs, ys, extendBelow, extendAbove| ^this.new(xs, ys, \beat, \beat, extendBelow, extendAbove) }
+	/* A map built from its RATE at breakpoints: how fast the input axis runs
+	   against the output (1 / slope). The frames give the rate its meaning:
+	   beat -> sec (the default) makes it a tempo in SC's sense, beats per
+	   second (1 = 60 bpm, 0.5 = half speed); sec -> sec a time warp's speed
+	   factor; beat -> beat a groove's stretch. `xs` are breakpoint positions
+	   on the input axis (strictly increasing), `rates` the rate at each,
+	   `q` the shape of each segment (a number, or an array cycled over the
+	   xs.size - 1 segments), the ritard family:
+	     1  rate linear in the input      2  rate linear in the output
+	     0  exponential                  -1  1 / rate linear in the input
+	   Equal neighbouring rates make a hold (q is moot).
+	     AnchorMap.ramp([0, 8, 16, 32], [1, 1, 0.5, 0.5], 1)
+	   is 8 beats at tempo 1, a ramp to 0.5 over 8 beats, 16 beats at 0.5.
+	   As a clock: `groove >> AnchorMap.ramp(...)`. As a time warp on an
+	   existing clock, xs counting that clock's seconds:
+	     clock >> AnchorMap.ramp([0, 8, 16], [1, 1, 0.5], 1, \sec, \sec)
+	   The output starts at 0 at xs.first. Breakpoint outputs are integrated
+	   to within Simpson's rule per piece; a ramp is `oversample` linear
+	   pieces, and a ramp at either end is pinned so \carry continues at
+	   exactly the end rate. */
+	*ramp { |xs, rates, q = 1, fromFrame, toFrame, oversample = 32,
+		extendBelow, extendAbove|
+		var x, y = 0, outXs, outYs, qs, n, map;
+		xs = xs.asArray; rates = rates.asArray;
+		((xs.size < 2) or: { rates.size != xs.size }).if {
+			Error("AnchorMap.ramp: need as many rates as xs (at least 2), got % and %"
+				.format(xs.size, rates.size)).throw
+		};
+		xs.any { |v| v.isNumber.not }.if {
+			Error("AnchorMap.ramp: xs must be numbers, got %".format(xs)).throw
+		};
+		xs.doAdjacentPairs { |a, b|
+			(b <= a).if {
+				Error("AnchorMap.ramp: xs must be strictly increasing (% then %)"
+					.format(a, b)).throw
+			}
+		};
+		rates.any { |r| r.isNumber.not or: { r <= 0 } }.if {
+			Error("AnchorMap.ramp: rates must be > 0, got %".format(rates)).throw
+		};
+		qs = q.asArray;
+		qs.any { |v| v.isNumber.not }.if {
+			Error("AnchorMap.ramp: q must be a number or numbers, got %".format(q)).throw
+		};
+		((oversample.isNumber.not) or: { oversample < 1 }).if {
+			Error("AnchorMap.ramp: oversample must be >= 1, got %".format(oversample)).throw
+		};
+		n = oversample.asInteger;
+		x = xs.first; outXs = [x]; outYs = [0];
+		(xs.size - 1).do { |i|
+			var d = xs[i + 1] - xs[i], r0 = rates[i], r1 = rates[i + 1];
+			var w = r1 / r0, qi = qs.wrapAt(i);
+			((w - 1).abs < 1e-12).if {
+				y = y + (d / r0);
+				outXs = outXs.add(xs[i + 1]); outYs = outYs.add(y)
+			} {
+				// slope at u is 1 / (r0 * v(u)); Simpson per piece
+				var slope = { |u| (r0 * this.prRitardV(u, w, qi)).reciprocal };
+				n.do { |k|
+					var ua = k / n, ub = (k + 1) / n;
+					y = y + ((d / n) / 6 * (slope.(ua) + (4 * slope.((ua + ub) * 0.5))
+						+ slope.(ub)));
+					outXs = outXs.add((k == (n - 1)).if { xs[i + 1] } { xs[i] + (d * ub) });
+					outYs = outYs.add(y)
+				}
+			}
+		};
+		map = this.new(outXs, outYs, fromFrame ? \beat, toFrame ? \sec,
+			extendBelow ? \carry, extendAbove ? \carry);
+		// pin a ramp at either end to its exact end rate so \carry continues it
+		((rates[rates.size - 2] - rates.last).abs > 1e-12).if {
+			map = map.prPinExit(xs.last, rates.last.reciprocal)
+		};
+		((rates[1] - rates.first).abs > 1e-12).if {
+			map = map.prPinEntry(xs.first, rates.first.reciprocal)
+		};
+		^map
+	}
 	// args spelled out, not `... rest`: sclang cannot bind keyword args to a
 	// rest parameter and silently drops them (frames would default to \any)
 	*fromAnchors { |xs, ys, fromFrame, toFrame, extendBelow, extendAbove|
@@ -570,8 +648,9 @@ AnchorMap : MonoMap {
 		var span = x1 - x0, height = y1 - y0, nSpans = xs.size - 1;
 		var ratio, allXs, vs, cum, k, origYs, baseYs, base, newYs;
 		quantize = flatten ? quantize;
-		this.mapsDimensions(\beat, \sec).not.if {
-			Error("AnchorMap.ritard: needs a beat -> sec map, this one maps % -> %"
+		this.prPeriodLike.not.if {
+			Error("AnchorMap.ritard: needs a beat -> sec map or a ratio map (sec -> sec, "
+				"beat -> beat), this one maps % -> %"
 				.format(fromFrame.dimension, toFrame.dimension)).throw
 		};
 		q.isNumber.not.if {
@@ -815,6 +894,15 @@ AnchorMap : MonoMap {
 	beats { this.prNeedBeatSec(\beats); ^xs.differentiate.drop(1) }
 	beatDomain { this.prNeedBeatSec(\beatDomain); ^this.domain }
 	timeDomain { this.prNeedBeatSec(\timeDomain); ^this.range }
+	/* Slope reads as a period: beat -> sec (sec per beat), or a ratio map
+	   whose axes share a dimension (sec -> sec time warp, beat -> beat
+	   groove), where it is a dimensionless stretch. The tempo-curve edits
+	   (ritard, ritardSpan) work on any of these; sec -> beat would invert w. */
+	prPeriodLike {
+		^this.mapsDimensions(\beat, \sec) or: {
+			(fromFrame.dimension == toFrame.dimension) and: { fromFrame.dimension != \any }
+		}
+	}
 	prNeedBeatSec { |caller|
 		this.mapsDimensions(\beat, \sec).not.if {
 			Error("AnchorMap.%: needs a beat -> sec map, this one maps % -> %"
@@ -999,6 +1087,10 @@ AnchorMap : MonoMap {
 			};
 			((toBpm.isNumber.not) or: { toBpm <= 0 }).if {
 				Error("AnchorMap.ritardSpan: toBpm must be > 0, got %".format(toBpm)).throw
+			};
+			this.mapsDimensions(\beat, \sec).not.if {
+				Error("AnchorMap.ritardSpan: toBpm needs a beat -> sec map; on a ratio map "
+					"(% -> %) give w".format(fromFrame.dimension, toFrame.dimension)).throw
 			};
 			(pinEntry != true).if {
 				Error("AnchorMap.ritardSpan: toBpm needs pinEntry: true — without it the "
@@ -1403,6 +1495,20 @@ AnchorMap : MonoMap {
 		newYs = ys.copy.insert(i, yIn);
 		^AnchorMap(newXs, newYs, fromFrame, toFrame, extendBelow, extendAbove)
 	}
+	// prPinExit's mirror: a short piece just after anchor x at `slope`.
+	prPinEntry { |x, slope|
+		var i = xs.detectIndex { |v| (v - x).abs <= (1e-9 * max(1.0, x.abs)) };
+		var d, yOut, newXs, newYs;
+		(i.isNil or: { i >= (xs.size - 1) } or: { slope.isNumber.not } or: { slope <= 0 }).if {
+			^this
+		};
+		d = min(1e-3, (xs[i + 1] - xs[i]) * 0.01);
+		yOut = ys[i] + (d * slope);
+		(yOut >= ys[i + 1]).if { ^this };
+		newXs = xs.copy.insert(i + 1, xs[i] + d);
+		newYs = ys.copy.insert(i + 1, yOut);
+		^AnchorMap(newXs, newYs, fromFrame, toFrame, extendBelow, extendAbove)
+	}
 	/* Slope at x looking right, read from the curve rather than one piece: the
 	   first two pieces' mean slopes sit at their midpoints, and a straight line
 	   through them is extended back to x: second-order on a sampled smooth
@@ -1472,7 +1578,12 @@ ComposedMap : MonoMap {
 	// Fuse affine and piecewise-linear chains exactly. All-affine chains become
 	// one AffineMap; otherwise pulled-back breakpoints form one AnchorMap.
 	bake {
-		var bps, xs = [], ys = [];
+		var bps, xs = [], ys = [], links;
+		// bake each link first: a finite MapSeq (or a nested chain) is anchors
+		// in disguise. Links that stay symbolic come back identical, so this
+		// recursion stops.
+		links = maps.collect(_.bake);
+		links.any { |l, i| l !== maps[i] }.if { ^ComposedMap(links).bake };
 		// reserved: a link that is neither affine nor PL (Cyclic, curved) has
 		// no exact PL fusion — leave the whole chain symbolic rather than guess
 		maps.every { |m| m.isKindOf(AffineMap) or: { m.isKindOf(AnchorMap) } }.not.if { ^this };

@@ -338,7 +338,8 @@ assert.(b.fromFrame == beatF and: { b.toFrame == listF }, "baked MapSeq keeps th
 assert.(b.xs.size == 7, "baked MapSeq dedupes the joins (% anchors)".format(b.xs.size));
 assert.(MapSeq.swing(1.5).bake.isKindOf(MapSeq), "infinite MapSeq stays symbolic");
 ch = ms2 >> AffineMap(2, 1, listF, wallF);
-assert.(ch.bake === ch, "a chain containing a MapSeq bakes to itself");
+assert.(ch.bake.isKindOf(AnchorMap) and: { (ch.bake.at(5) - ch.at(5)).abs < 1e-12 },
+	"a chain containing a finite MapSeq bakes to anchors");
 assert.(h[\maxErrOver].(0, 10, { |t| (ch.bake.at(t) - ch.at(t)).abs }, 200) < 1e-12,
 	"unbaked MapSeq chain is value-identical");
 
@@ -984,6 +985,21 @@ assertClose.(elS.tempoMap.scaleBeats(0.5).scaleTempo(2).fromBeat(0, 1).timeAt(1)
 	assertClose.(tEnvC.at(5), 4, "Env.asAnchorMap carries the end slope (Env.at would clamp)", 1e-12);
 	assert.(throws.({ Env([0, 1, 2], [1, 1], \exp).asAnchorMap }), "Env.asAnchorMap refuses a curved env");
 	assert.(throws.({ Env([0, 1, 1], [1, 1]).asAnchorMap }), "Env.asAnchorMap refuses a flat segment");
+}.value;
+
+// ---- ComposedMap.bake bakes its links first ----
+{
+	var g = AnchorMap.bb([0, 3, 4, 5], [0, 1, 4, 5]).mq(8);
+	var chain = g >> AnchorMap.bs([0, 64], [0, 64]) >> AffineMap.ss(0.5);
+	var baked = chain.bake;
+	assert.(baked.isKindOf(AnchorMap), "a chain with a finite MapSeq link bakes to anchors");
+	assert.(baked.mapsDimensions(\beat, \sec), "and keeps the chain's outer frames");
+	assert.([0, 1.5, 3, 7, 12.5, 40].every { |x| (baked.at(x) - chain.at(x)).abs < 1e-12 },
+		"and agrees with the symbolic chain");
+	assert.((MapSeq.swing(1.5) >> AffineMap(2, 0)).bake.isKindOf(ComposedMap),
+		"an infinite MapSeq link still leaves the chain symbolic");
+	assert.(EventList.new.tempoMap_(chain).tempoMap.isKindOf(AnchorMap),
+		"a list clock accepts the chain");
 }.value;
 
 (h[\report].() == 0).if { 0.exit } { 1.exit };

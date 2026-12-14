@@ -136,8 +136,8 @@ assertArr.(wob.ritardSpan(1, 3, 0.5, 2, 0, true).ys, wob.ys,
 	"amount 0 with pinEntry answers the receiver, step at the seam and all");
 
 "---- guards ----".postln;
-assert.(throws.({ groove.ritard(0.5, 2) }),
-	"ritard refuses a beat -> beat map (w and q are tempo claims)");
+assert.(groove.ritard(0.5, 2).mapsDimensions(\beat, \beat),
+	"ritard accepts a beat -> beat map (a ratio map: its slope is a stretch)");
 assert.(throws.({ flat.ritard(0, 2) }), "w must be > 0");
 assert.(throws.({ flat.ritard(-1, 2) }), "w must be > 0 (negative)");
 assert.(throws.({ flat.ritard(0.5, \two) }), "q must be a number");
@@ -445,6 +445,68 @@ assert.(AnchorMap([0, 2], [0, 4], beatF, secF).prPinExit(1, 1).xs.size == 2,
 	assertArr.(m.ritard(0.5, 2, 1, 32, flatten: 1).ys, m.ritard(0.5, 2, 1, 32, 1).ys, "ritard flatten: == quantize:");
 	assertArr.(m.ritardSpan(1, 3, 0.5, flatten: 1).ys, m.ritardSpan(1, 3, 0.5, quantize: 1).ys, "ritardSpan flatten: == quantize:");
 	assertArr.(m.ritard(0.5, 2, 1, 32, 1, flatten: 0).ys, m.ritard(0.5, 2, 1, 32, 0).ys, "flatten wins over quantize");
+}.value;
+
+"---- ritard on ratio maps (sec -> sec, beat -> beat) ----".postln;
+{
+	var ss = AnchorMap.ss([0, 8], [0, 8]), bb = AnchorMap.bb([0, 8], [0, 8]);
+	var rs = ss.ritard(0.5, 1), rb = bb.ritard(0.5, 1), rbs = AnchorMap.bs([0, 8], [0, 8]).ritard(0.5, 1);
+	assertArr.(rs.ys, rbs.ys, "ritard on sec -> sec gives the beat -> sec numbers");
+	assertArr.(rb.ys, rbs.ys, "ritard on beat -> beat too");
+	assert.(rs.mapsDimensions(\sec, \sec), "and keeps the ratio frames");
+	assert.(throws.({ AnchorMap.sb([0, 8], [0, 8]).ritard(0.5, 1) }), "sec -> beat is refused (w would invert)");
+	assert.(throws.({ AnchorMap([0, 8], [0, 8]).ritard(0.5, 1) }), "an unframed map is refused");
+	assert.(AnchorMap.ss([0, 20], [0, 20]).ritardSpan(4, 8, 0.5, q: 1, pinEntry: true).isKindOf(AnchorMap),
+		"ritardSpan with pinEntry on sec -> sec");
+	assert.(throws.({ AnchorMap.ss([0, 20], [0, 20]).ritardSpan(4, 8, toBpm: 30, pinEntry: true) }),
+		"toBpm on a ratio map is refused");
+}.value;
+"---- AnchorMap.ramp (a map from its rate at breakpoints) ----".postln;
+{
+	var m = AnchorMap.ramp([0, 8, 16, 32], [1, 1, 0.5, 0.5], 1);
+	var rampT = 16 * log(2);   // q 1, 1 -> 0.5 over 8 beats: d ln(t1/t0) / (t1 - t0)
+	var bT, tq2;
+	assert.(m.mapsDimensions(\beat, \sec), "ramp is a beat -> sec clock by default");
+	assertClose.(m.at(8), 8, "hold at tempo 1: 8 beats = 8 s", 1e-12);
+	assertClose.(m.at(16), 8 + rampT, "q 1 ramp lands at its closed-form time", 1e-6);
+	assertClose.(m.at(32), 8 + rampT + 32, "hold at 0.5: 16 beats = 32 s", 1e-6);
+	assertClose.(m.tempo(11.99, 12.01), 0.75, "q 1: tempo linear in beats (0.75 halfway)", 1e-3);
+	assertClose.(m.tempo(40, 48), 0.5, "past the end, carry the last tempo", 1e-12);
+	assertClose.(m.tempo(-3, -1), 1, "before the start, carry the first", 1e-12);
+	// q 2: tempo linear in time, T(t) = 1 - a t: the ramp lasts 2d / (t0 + t1)
+	// and beats run b(t) = t - a t^2 / 2
+	tq2 = AnchorMap.ramp([0, 8], [1, 0.5], 2);
+	assertClose.(tq2.at(8), 16 / 1.5, "q 2: lasts 2d / (t0 + t1), tempo linear in time", 1e-6);
+	// at an anchor (beat 4): b = t - a t^2 / 2 solved for t, a = 0.5 / (16 / 1.5)
+	bT = 0.5 / (16 / 1.5);
+	assertClose.(tq2.at(4), (1 - (1 - (2 * bT * 4)).sqrt) / bT,
+		"q 2: beats are quadratic in time", 1e-6);
+	assertClose.(tq2.tempo(9, 10), 0.5, "a ramp at the end is pinned: carry is the exact end tempo", 1e-9);
+	assertClose.(AnchorMap.ramp([0, 4], [1, 2], 1).tempo(-2, -1), 1, "a ramp at the start is pinned too", 1e-9);
+	// q cycles per segment: 1 -> 2 (q 1) is 4 ln 2 s, 2 -> 1 (q 2) is 8/3 s
+	assertClose.(AnchorMap.ramp([0, 4, 8], [1, 2, 1], [1, 2]).at(8), (4 * log(2)) + (8 / 3),
+		"an array q is per segment", 1e-6);
+	assert.(AnchorMap.ramp([0, 8], [1, 0.5], 1, \sec, \sec).mapsDimensions(\sec, \sec),
+		"frames can make it a time warp");
+	{
+		var clock = AnchorMap.bb([0, 3, 4, 5] * 4 / 5, [0, 1, 4, 5] * 4 / 5).mq(8).bake.withFrames(\beat, \sec);
+		var h = (clock >> AnchorMap.ramp([0, 8, 16, 116], [1, 1, 0.5, 0.5], 1, \sec, \sec)).bake;
+		assertClose.(h.tempo(0, 4), 1, "a time-warp tempo leaves the clock alone before the ramp", 1e-9);
+		assertClose.(h.tempo(28, 32), 0.5, "and halves it after", 1e-9);
+		assertClose.(h.tempo(0, 2.4) / h.tempo(2.4, 3.2), h.tempo(28, 30.4) / h.tempo(30.4, 31.2),
+			"the clock's groove keeps its proportions", 1e-9);
+	}.value;
+	{
+		var late = AnchorMap.ramp([16, 24], [1, 0.5], 1);
+		assertClose.(late.at(16), 0, "xs need not start at 0: output 0 at xs.first", 1e-12);
+		assertClose.(late.at(24), 16 * log(2), "and the ramp spans [16, 24]", 1e-6);
+		assertClose.(late.tempo(10, 12), 1, "carrying the first rate below xs.first", 1e-9);
+	}.value;
+	assert.(AnchorMap.ramp([0, 4], [1, 1], 1, \beat, \beat).mapsDimensions(\beat, \beat),
+		"a beat -> beat ramp is a groove stretch");
+	assert.(throws.({ AnchorMap.ramp([0, 4, 8], [1, 2]) }), "xs and rates must pair up");
+	assert.(throws.({ AnchorMap.ramp([0, 4], [1, 0]) }), "a rate must be > 0");
+	assert.(throws.({ AnchorMap.ramp([0, 4, 4], [1, 2, 1]) }), "xs must be strictly increasing");
 }.value;
 
 h[\report].();

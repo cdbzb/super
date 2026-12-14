@@ -276,6 +276,51 @@ assert.(cat.fromFrame == beatF and: { cat.toFrame == secF },
 	"++ keeps the left operand's frames");
 assert.(throws.({ AnchorMap([0, 2], [0, 1]) ++ AffineMap(2, 0) }),
 	"++ refuses a total (infinite-domain) operand");
+{
+	cat = AnchorMap([0, 2], [0, 1]) ++ AnchorMap([0, 4], [0, 2], beatF, secF);
+	assert.(cat.mapsDimensions(\beat, \sec), "++ an unframed left side takes the right side's frames");
+	cat = AnchorMap([0, 2], [0, 1]) ++ AnchorMap([0, 4], [0, 2]);
+	assert.((cat.fromFrame.dimension == \any) and: { cat.toFrame.dimension == \any },
+		"++ two unframed sides stay \\any");
+	cat = AnchorMap([0, 2], [0, 1], beatF, MapFrame(\any)) ++ AnchorMap([0, 4], [0, 2], MapFrame(\any), secF);
+	assert.(cat.mapsDimensions(\beat, \sec), "++ unifies each axis on its own");
+	assert.(throws.({ AnchorMap([0, 2], [0, 1], beatF, secF) ++ AnchorMap([0, 4], [0, 2], secF, beatF) }),
+		"++ refuses sides whose dimensions disagree");
+	cat = AnchorMap([0, 2], [0, 1]) ++ AnchorMap([0, 2], [0, 1], beatF, MapFrame(\sec, 7));
+	assert.(cat.toFrame.origin.isNil, "++ a unified axis keeps the left side's origin");
+	// ---- AnchorMap.bs / sb / ss / bb (framed constructors) ----
+	[[\bs, \beat, \sec], [\sb, \sec, \beat], [\ss, \sec, \sec], [\bb, \beat, \beat]].do { |s|
+		var m = AnchorMap.perform(s[0], [0, 2, 4], [0, 1, 3]);
+		assert.(m.mapsDimensions(s[1], s[2]), "AnchorMap.% maps % -> %".format(*s));
+		assertArr.(m.ys, [0, 1, 3], "AnchorMap.% keeps the anchors".format(s[0]));
+	};
+}.value;
+{
+	var m = AnchorMap.bs([0, 2], [0, 1], \error, \carry);
+	assert.((m.extendBelow == \error) and: { m.extendAbove == \carry },
+		"AnchorMap.bs takes the extension policies");
+	assert.(AnchorMap.bs([0, 2, 4], [0, 1, 3]).q(2).mapsDimensions(\beat, \sec),
+		"AnchorMap.bs(...).q(n) is a beat -> sec MapSeq");
+}.value;
+// ---- .mq / .q (MapSeq sugar) ----
+{
+	var cell = AnchorMap([0, 2, 4], [0, 1, 3], beatF, secF);
+	var m = cell.mq(3), mm;
+	assert.(m.isKindOf(MapSeq) and: { m.repeats == 3 }, "map.mq(3) is a MapSeq of 3 repeats");
+	assert.(m.mapsDimensions(\beat, \sec), "mq keeps the cell's frames");
+	assertArr.(m.bake.ys, MapSeq(cell, 3).bake.ys, "mq == MapSeq(cell, n)");
+	assertArr.(cell.q(3).bake.ys, m.bake.ys, "map.q is an alias of mq");
+	assert.(cell.mq.repeats == 1, "mq defaults to 1 repeat (like .q), not inf");
+	mm = [cell, AnchorMap([0, 2, 4], [0, 1, 2], beatF, secF)].mq(2);
+	assert.(mm.isKindOf(MapSeq) and: { mm.cells.size == 2 } and: { mm.repeats == 2 },
+		"[a, b].mq(2) is a two-cell MapSeq");
+	assertClose.(mm.at(16), 10, "and it alternates the cells (3 + 2 per cycle)");
+	assert.([cell, cell].q(2).isKindOf(Pattern), "an Array's .q is still Pseq");
+	assert.([AnchorMap([0, 2], [0, 1]), cell].mq.mapsDimensions(\beat, \sec),
+		"[a, b].mq: an unframed cell takes the framed one's dimensions");
+	assert.(cell.withFrames(MapFrame(\beat), MapFrame(\sec, 5)).mq(2).toFrame.origin == 5,
+		"mq keeps a Number origin where the map starts");
+}.value;
 
 // ---- bake ----
 b = ms2.bake;
@@ -899,35 +944,40 @@ elS.tempoMap = AnchorMap([0, 2, 4], [0, 1, 4], beatF, secF);
 assertClose.(elS.tempoMap.scaleBeats(0.5).scaleTempo(2).fromBeat(0, 1).timeAt(1), 0.5,
 	"a list clock chains scaleBeats into scaleTempo and fromBeat", 1e-12);
 
+/* sections run in their own closures from here on: one top-level function
+   holding the whole suite overflows sclang's selector table ("Selector table
+   too big"), and a command-line run then exits idle with no output. */
 // ---- AffineMap.asAnchorMap, + and * on maps, Env.asAnchorMap ----
-ad = AffineMap(2, 1, beatF, secF).asAnchorMap(0, 4);
-assertArr.(ad.xs, [0, 4], "asAnchorMap anchors at lo and hi");
-assertArr.(ad.ys, [1, 9], "asAnchorMap reads the line at lo and hi");
-assertClose.(ad.at(-3), -5, "asAnchorMap carries the line below", 1e-12);
-assert.((ad.fromFrame == beatF) and: { ad.toFrame == secF }, "asAnchorMap keeps frames");
-assert.(throws.({ AffineMap(2, 1).asAnchorMap(1, 1) }), "asAnchorMap refuses lo >= hi");
-sp = m1 + 3;
-assert.(sp.isKindOf(AnchorMap), "AnchorMap + c stays an AnchorMap");
-assertArr.(sp.ys, [3, 4, 7], "AnchorMap + c shifts the outputs");
-assertArr.(sp.xs, m1.xs, "AnchorMap + c leaves the inputs");
-assert.((sp.toFrame == m1.toFrame) and: { sp.extendAbove == m1.extendAbove }, "+ keeps frames and policy");
-assertArr.((m1 * 2).ys, [0, 2, 8], "AnchorMap * k scales the outputs");
-assertClose.((aff + 1).at(3), 8, "AffineMap + c", 1e-12);
-assertClose.((aff * 3).at(3), 21, "AffineMap * k scales scale and offset", 1e-12);
-assert.((aff * 3).isKindOf(AffineMap), "AffineMap * k stays affine");
-assert.(throws.({ m1 * 0 }), "* refuses k <= 0");
-assert.(throws.({ m1 * -1 }), "* refuses a negative k");
-assert.(throws.({ m1 + \x }), "+ refuses a non-number");
-fmT = FunctionMap({ |x| x * x }, { |y| y.sqrt }, [0, 4], beatF, secF);
-assertClose.((fmT + 2).at(3), 11, "a FunctionMap + c chains symbolically", 1e-12);
-assertClose.((fmT * 2).invAt(18), 3, "a FunctionMap * k inverts through the chain", 1e-9);
-tEnvC = Env([0.5, 1, 3], [2, 2]).asAnchorMap(\beat, \sec);
-assertArr.(tEnvC.xs, [0, 2, 4], "Env.asAnchorMap: times become xs from 0");
-assertArr.(tEnvC.ys, [0.5, 1, 3], "Env.asAnchorMap: levels become ys");
-assert.(tEnvC.mapsDimensions(\beat, \sec), "Env.asAnchorMap takes frames");
-assertClose.(tEnvC.at(5), 4, "Env.asAnchorMap carries the end slope (Env.at would clamp)", 1e-12);
-assert.(throws.({ Env([0, 1, 2], [1, 1], \exp).asAnchorMap }), "Env.asAnchorMap refuses a curved env");
-assert.(throws.({ Env([0, 1, 1], [1, 1]).asAnchorMap }), "Env.asAnchorMap refuses a flat segment");
+{
+	ad = AffineMap(2, 1, beatF, secF).asAnchorMap(0, 4);
+	assertArr.(ad.xs, [0, 4], "asAnchorMap anchors at lo and hi");
+	assertArr.(ad.ys, [1, 9], "asAnchorMap reads the line at lo and hi");
+	assertClose.(ad.at(-3), -5, "asAnchorMap carries the line below", 1e-12);
+	assert.((ad.fromFrame == beatF) and: { ad.toFrame == secF }, "asAnchorMap keeps frames");
+	assert.(throws.({ AffineMap(2, 1).asAnchorMap(1, 1) }), "asAnchorMap refuses lo >= hi");
+	sp = m1 + 3;
+	assert.(sp.isKindOf(AnchorMap), "AnchorMap + c stays an AnchorMap");
+	assertArr.(sp.ys, [3, 4, 7], "AnchorMap + c shifts the outputs");
+	assertArr.(sp.xs, m1.xs, "AnchorMap + c leaves the inputs");
+	assert.((sp.toFrame == m1.toFrame) and: { sp.extendAbove == m1.extendAbove }, "+ keeps frames and policy");
+	assertArr.((m1 * 2).ys, [0, 2, 8], "AnchorMap * k scales the outputs");
+	assertClose.((aff + 1).at(3), 8, "AffineMap + c", 1e-12);
+	assertClose.((aff * 3).at(3), 21, "AffineMap * k scales scale and offset", 1e-12);
+	assert.((aff * 3).isKindOf(AffineMap), "AffineMap * k stays affine");
+	assert.(throws.({ m1 * 0 }), "* refuses k <= 0");
+	assert.(throws.({ m1 * -1 }), "* refuses a negative k");
+	assert.(throws.({ m1 + \x }), "+ refuses a non-number");
+	fmT = FunctionMap({ |x| x * x }, { |y| y.sqrt }, [0, 4], beatF, secF);
+	assertClose.((fmT + 2).at(3), 11, "a FunctionMap + c chains symbolically", 1e-12);
+	assertClose.((fmT * 2).invAt(18), 3, "a FunctionMap * k inverts through the chain", 1e-9);
+	tEnvC = Env([0.5, 1, 3], [2, 2]).asAnchorMap(\beat, \sec);
+	assertArr.(tEnvC.xs, [0, 2, 4], "Env.asAnchorMap: times become xs from 0");
+	assertArr.(tEnvC.ys, [0.5, 1, 3], "Env.asAnchorMap: levels become ys");
+	assert.(tEnvC.mapsDimensions(\beat, \sec), "Env.asAnchorMap takes frames");
+	assertClose.(tEnvC.at(5), 4, "Env.asAnchorMap carries the end slope (Env.at would clamp)", 1e-12);
+	assert.(throws.({ Env([0, 1, 2], [1, 1], \exp).asAnchorMap }), "Env.asAnchorMap refuses a curved env");
+	assert.(throws.({ Env([0, 1, 1], [1, 1]).asAnchorMap }), "Env.asAnchorMap refuses a flat segment");
+}.value;
 
 (h[\report].() == 0).if { 0.exit } { 1.exit };
 )

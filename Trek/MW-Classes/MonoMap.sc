@@ -108,11 +108,38 @@ MonoMap {
 	// legacy map supported by asMonoMap. Composition uses >> instead.
 	// MapSeq lays its cells out from (0, 0), so a Number origin moves by where
 	// this map started — the concatenation keeps the first piece's place in time.
+	// A side whose axis is the \any wildcard takes the other side's dimension
+	// (the rule MapSeq applies to its cells), so one framed piece frames the
+	// result; dimensions that disagree are refused by MapSeq.
 	++ { |other|
+		var frames;
+		(other.isKindOf(MonoMap).not and: { other.respondsTo(\asMonoMap) }).if {
+			other = other.asMonoMap
+		};
+		frames = this.prSeqFrames;
+		other.isKindOf(MonoMap).if {
+			frames = [this.prUnifyFrame(frames[0], other.fromFrame),
+				this.prUnifyFrame(frames[1], other.toFrame)]
+		};
+		^MapSeq([this, other], 1, frames[0], frames[1])
+	}
+	/* This map repeated as a MapSeq: the map-world twin of an Array's .q
+	   (Pseq). `repeats` defaults to 1, as .q does. */
+	mq { |repeats = 1|
+		var frames = this.prSeqFrames;
+		^MapSeq([this], repeats, frames[0], frames[1])
+	}
+	q { |repeats = 1| ^this.mq(repeats) }
+	// MapSeq lays its cells out from (0, 0): a Number origin moves by where this map starts
+	prSeqFrames {
 		var d = this.domain, r = this.range;
-		^MapSeq([this, other], 1,
-			d.notNil.if { this.fromFrame.shiftedBy(d[0]) } { this.fromFrame },
-			r.notNil.if { this.toFrame.shiftedBy(r[0]) } { this.toFrame })
+		^[d.notNil.if { fromFrame.shiftedBy(d[0]) } { fromFrame },
+			r.notNil.if { toFrame.shiftedBy(r[0]) } { toFrame }]
+	}
+	prUnifyFrame { |mine, theirs|
+		^((mine.dimension == \any) and: { theirs.dimension != \any }).if {
+			MapFrame(theirs.dimension, mine.origin)
+		} { mine }
 	}
 
 	// the frame of the seconds axis on a beat <-> sec map, else nil
@@ -308,6 +335,13 @@ AnchorMap : MonoMap {
 	*new { |xs, ys, fromFrame, toFrame, extendBelow, extendAbove|
 		^super.new.initAnchor(xs, ys, fromFrame, toFrame, extendBelow, extendAbove)
 	}
+	/* Framed shorthands, named input-then-output axis: bs beat -> sec (a
+	   tempo map), sb sec -> beat, ss sec -> sec (a time warp), bb beat ->
+	   beat (a groove). AnchorMap.bs([0, 2, 4], [0, 1.6, 2]). */
+	*bs { |xs, ys, extendBelow, extendAbove| ^this.new(xs, ys, \beat, \sec, extendBelow, extendAbove) }
+	*sb { |xs, ys, extendBelow, extendAbove| ^this.new(xs, ys, \sec, \beat, extendBelow, extendAbove) }
+	*ss { |xs, ys, extendBelow, extendAbove| ^this.new(xs, ys, \sec, \sec, extendBelow, extendAbove) }
+	*bb { |xs, ys, extendBelow, extendAbove| ^this.new(xs, ys, \beat, \beat, extendBelow, extendAbove) }
 	// args spelled out, not `... rest`: sclang cannot bind keyword args to a
 	// rest parameter and silently drops them (frames would default to \any)
 	*fromAnchors { |xs, ys, fromFrame, toFrame, extendBelow, extendAbove|
@@ -1975,4 +2009,10 @@ FunctionMap : MonoMap {
 		rebase.if { times = times - times.first };
 		^AnchorTempoMap(times, beats)
 	}
+}
+
++ SequenceableCollection {
+	/* An array of maps as a MapSeq repeated `repeats` times: [a, b].mq(4).
+	   Not .q: on an Array that is Pseq, a pattern OF maps. */
+	mq { |repeats = 1| ^MapSeq(this, repeats) }
 }

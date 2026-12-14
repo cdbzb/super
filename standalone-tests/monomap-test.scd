@@ -327,6 +327,29 @@ assert.(c.fromFrame == beatF and: { c.toFrame == secF }, "clump carries the fram
 assert.(c.extendBelow == \error and: { c.extendAbove == \carry },
 	"clump carries the per-end extension");
 assert.(throws.({ m5.clump([2, 0]) }), "clump rejects non-positive group sizes");
+// clump(every:) counts input units, not anchors
+c = m5.clump(every: 2);
+assertArr.(c.xs, [0, 2, 4, 5], "clump(every: 2) keeps a grid point every 2 beats plus the end");
+assertArr.(c.ys, [0, 3, 5, 6], "clump(every:) ys are the map's own values there");
+assertArr.(m5.clump(every: 1.5).xs, [0, 1.5, 3, 4.5, 5], "clump(every:) grid points between anchors");
+assertClose.(m5.clump(every: 1.5).ys[1], m5.at(1.5), "a between-anchor grid point sits exactly on the map", 1e-12);
+assertArr.(m5.clump(every: [2, 1]).xs, [0, 2, 3, 5], "clump(every:) cycles an array of steps");
+assertArr.(m5.clump(every: 2.5).xs, [0, 2.5, 5], "a grid point on the end is not doubled");
+assertArr.(m5.clump(every: 10).xs, [0, 5], "a step past the end keeps just the endpoints");
+{
+	// after an oversampling edit, every: still lands on the bars
+	var g = MapSeq(AnchorMap([0, 2, 4], [0, 1.6, 2], beatF, secF), 2).easeTo(
+		MapSeq(AnchorMap([0, 2, 4], [0, 0.667, 2], beatF, secF), 4), 5, 5, 1, flatten: 0);
+	var cb = g.clump(every: 4);
+	assert.(g.xs.size > 50, "the eased map is oversampled (% anchors)".format(g.xs.size));
+	assertArr.(cb.xs, (0, 4 .. g.xs.last), "clump(every: 4) keeps one point per bar");
+	assert.(cb.xs.every { |x, i| (cb.ys[i] - g.at(x)).abs < 1e-12 },
+		"and each sits exactly on the eased map");
+	assertClose.(cb.tempo(1, 2), 4 / (g.at(4) - g.at(0)), "straight within a bar", 1e-9);
+	assert.(cb.fromFrame == beatF and: { cb.toFrame == secF }, "clump(every:) carries the frames");
+}.value;
+assert.(throws.({ m5.clump(every: 0) }), "clump(every:) rejects a non-positive step");
+assert.(throws.({ m5.clump(every: [1, -1]) }), "and a non-positive step in an array");
 
 // ---- curve ----
 cv0 = m5.curve(0);

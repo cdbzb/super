@@ -419,10 +419,16 @@ AnchorMap : MonoMap {
 	// ---- Non-mutating transforms. Frames and extension policies are preserved.
 	// Bake MapSeq or ComposedMap before applying them.
 
-	// Keep only group-boundary anchors. `groups` is a positive integer or a
-	// cyclic array of sizes. Endpoints and total extents are preserved.
-	clump { |groups = 2|
+	/* Keep only group-boundary anchors. `groups` is a positive integer or a
+	   cyclic array of sizes, counted in ANCHOR SPANS. `every` (input units,
+	   a number or a cyclic array) counts on the input axis instead: the map
+	   is read at a grid stepped from its first x, so after an oversampling
+	   edit (easeTo, ritard, curve) `clump(every: 4)` still keeps one point
+	   per 4-beat bar, straight between bars and exactly on the map at each.
+	   `every` wins over `groups`. Endpoints and total extents are preserved. */
+	clump { |groups = 2, every|
 		var sizes = groups.asArray, nSpans = xs.size - 1, keep = [0], pos = 0, gi = 0;
+		every.notNil.if { ^this.prClumpEvery(every) };
 		(sizes.isEmpty or: {
 			sizes.any { |n| n.isNumber.not or: { n.asInteger != n } or: { n <= 0 } }
 		}).if {
@@ -435,6 +441,22 @@ AnchorMap : MonoMap {
 			gi = gi + 1;
 		};
 		^AnchorMap(keep.collect { |i| xs[i] }, keep.collect { |i| ys[i] },
+			fromFrame, toFrame, extendBelow, extendAbove)
+	}
+	prClumpEvery { |every|
+		var steps = every.asArray, x1 = xs.last, grid = [xs.first], pos = xs.first, gi = 0;
+		(steps.isEmpty or: { steps.any { |n| n.isNumber.not or: { n <= 0 } } }).if {
+			Error("AnchorMap.clump: every must be positive input units, got %"
+				.format(every)).throw
+		};
+		while { pos = pos + steps.wrapAt(gi); pos < x1 } {
+			grid = grid.add(pos);
+			gi = gi + 1;
+		};
+		// a grid point a hair short of the end would leave a sliver span
+		((x1 - grid.last) < (1e-9 * max(1.0, x1.abs))).if { grid.pop };
+		grid = grid.add(x1);
+		^AnchorMap(grid, grid.collect { |x| this.prAnchorY(x) },
 			fromFrame, toFrame, extendBelow, extendAbove)
 	}
 

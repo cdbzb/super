@@ -1089,7 +1089,11 @@ EventList {
 				^this
 			};
 		};
-		event.put(\type, event[\newType] ? defaultType);
+		// newType: wins, then an explicit type:, then the list's default
+		event.put(\type, event[\newType] ? event[\type] ? defaultType);
+		// \midiItem is a readable alias for \mi2 (MIDI-Item2.sc); store the real
+		// name so every type == \mi2 check below still matches.
+		(event[\type] == \midiItem).if { event[\type] = \mi2 };
 		addFunc !? { addFunc.(event, this) };
 		this.prStampVoice(event);
 		sink.(event);
@@ -1289,7 +1293,7 @@ EventList {
 	*/
 	*pushDurs { |child|
 		var list = child.isKindOf(EventList).if { child } { EventList.at(child) };
-		var secsFor = ~secsFor, rate, seen, out = Event.new;
+		var secsFor = ~secsFor, rate, out = Event.new;
 		list ?? {
 			"EventList.pushDurs: no list named % — pushing nothing".format(child).warn;
 			^Event.new.put(this.prDursKey, out)
@@ -1300,21 +1304,26 @@ EventList {
 			^Event.new.put(this.prDursKey, out)
 		};
 		rate = (~tempo ? 1) / (~stretch ? 1);
-		seen = IdentitySet.new;
 		list.events.do { |ev|
-			var name = ev[\name];
-			var durs = this.prDursFor(ev[\durs], (ev[\when] ? 0) / rate, secsFor);
-			(name.notNil and: { durs.notNil }).if {
-				seen.includes(name).if {
-					"EventList.pushDurs: % has more than one named % carrying durs: — "
-						"the later one wins; give them distinct names"
-						.format(list.name ? child, name).warn
-				};
-				seen.add(name);
-				out[name] = durs
-			}
+			var name = ev[\name], w = ev[\when] ? 0;
+			var durs = this.prDursFor(ev[\durs], w / rate, secsFor);
+			(name.notNil and: { durs.notNil }).if { this.prPutPushed(out, name, w, durs) }
 		};
 		^Event.new.put(this.prDursKey, out)
+	}
+
+	/* Pushed spans are keyed name -> child when -> spans, so the slices of a
+	   multi-`when` add (same name) each get their own. Durs are Arrays, so a
+	   Dictionary entry is unambiguous; a bare Array (hand-built bundle) still reads. */
+	*prPutPushed { |out, name, when, durs|
+		out[name] = (out[name] ?? { Dictionary.new }).put(when, durs);
+		^out
+	}
+	*prPushedAt { |entry, when|
+		entry.isKindOf(Dictionary).not.if { ^entry };
+		entry[when] !? { |d| ^d };
+		entry.keysValuesDo { |k, v| ((k - when).abs < 1e-6).if { ^v } };
+		^nil
 	}
 
 	/*
@@ -1334,7 +1343,7 @@ EventList {
 		var name = ~name, pushed = currentEnvironment.at(this.prDursKey);
 		var secsFor = ~secsFor, raw;
 		(name.notNil and: { pushed.notNil }).if {
-			pushed[name] !? { |d| ^d }
+			pushed[name] !? { |e| this.prPushedAt(e, ~when ? 0) !? { |d| ^d } }
 		};
 		raw = beats ? ~durs;
 		raw ?? { ^nil };
@@ -2383,8 +2392,9 @@ EventList {
 		child.events.do { |cev|
 			var name = cev[\name];
 			(name.notNil and: { cev[\durs].notNil }).if {
-				var durs = EventList.prDursFor(cev[\durs], cev[\when] ? 0, pushAt);
-				durs.notNil.if { out = (out ? Event.new).put(name, durs) }
+				var w = cev[\when] ? 0;
+				var durs = EventList.prDursFor(cev[\durs], w, pushAt);
+				durs.notNil.if { out = EventList.prPutPushed(out ? Event.new, name, w, durs) }
 			}
 		};
 		out ?? { ^childCtx };

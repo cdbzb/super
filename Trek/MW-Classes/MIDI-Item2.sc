@@ -1548,6 +1548,10 @@ MIDIItemPlayer : AbstractMidiEvents { //class to filter and play MIDIItems
 				}
 			)
 		);
+		// \midiItem: readable alias, same function and parent. EventList stores it
+		// as \mi2 (dispatch), since its code checks type == \mi2.
+		Event.addEventType(\midiItem, Event.partialEvents.playerEvent.eventTypes[\mi2],
+			Event.parentTypes[\mi2]);
 	}
 	initialRest {
 		^midiEvents.select{|e| e.timestamp == 0 and:  (e.type == \rest)}[0].dur

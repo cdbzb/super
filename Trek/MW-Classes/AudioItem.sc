@@ -1,6 +1,7 @@
 AudioItem {
 	classvar <>all, <folder, <buffers, <recorders;
 	classvar <monitors; // item Symbol -> live monitor Synth (see *monitor)
+	classvar <players; // playing take Synths (see *stopPlaying)
 	classvar <recordedMaps; // (item, take) -> record-time clock stamp (§9a step 2)
 	/*
 	 Measured input+output round trip of the current audio-device configuration.
@@ -34,12 +35,13 @@ AudioItem {
 		recordedMaps = MultiLevelIdentityDictionary.new;
 		recorders = Dictionary.new;
 		monitors = IdentityDictionary.new;
+		players = IdentitySet.new;
 		Class.initClassTree(Event);
 		folder = "~/tank/SC_audiofiles".standardizePath;
 		File.exists(folder).not.if{ "mkdir %".format(folder).unixCmd };
 		CmdPeriod.add(this);
 		Class.initClassTree(MyFree);
-		MyFree.add({ this.stopRecording; this.unmonitor; armed = false });
+		MyFree.add({ this.stopRecording; this.unmonitor; this.stopPlaying; armed = false });
 
 		// \audioItemTempoFollowRB: Pan2 on pan, for an event with its own pan:;
 		// \audioItemTempoFollowRBMono: mono on out, for one without (AudioItem.ownPan)
@@ -192,16 +194,17 @@ AudioItem {
                     Server.default.makeBundle(
                         (~latency ? Server.default.latency) + (~lag ? 0),
                         {
-                            {
+                            AudioItem.prTrack({
                                 AudioItem.panned(PlayBuf.ar(
                                     ~numChannels ? 1,
                                     buffer.bufnum,
                                     rate: AudioItem.modIn(~rate),
-                                    startPos: ((~startPos ? 0) + t0) * Server.default.sampleRate
+                                    startPos: ((~startPos ? 0) + t0) * Server.default.sampleRate,
+                                    doneAction: 2   // free at the end of the file
                                 ), pan)
                                 * (~amp ? 1)
                                 => Out.ar(outBus, _)
-                            }.play
+                            }.play)
                         }
                     )
                 } {
@@ -228,15 +231,55 @@ AudioItem {
 		var key = name.asSymbol, server = Server.default, bus, synth;
 		this.unmonitor(key);
 		in = in ? server.options.numOutputBusChannels;
-		bus = (out ? 0).value.asControlInput;
-		synth = { Out.ar(bus, In.ar(in, numChannels) * EnvGate()) }.play(server, addAction: \addToHead);
+		out = (out ? 0).value;
+		bus = out.asControlInput;
+		synth = { |bus| Out.ar(bus, In.ar(in, numChannels) * EnvGate()) }
+			.play(server, args: [\bus, bus], addAction: \addToHead);
 		synth.register(true);
 		synth.onFree { (monitors[key] === synth).if { monitors.removeAt(key) } };
 		monitors[key] = synth;
+		out.isKindOf(FxBus).if { this.prFollowFx(key, synth, out) };
 		dur !? {
 			SystemClock.sched(dur, { (monitors[key] === synth).if { this.unmonitor(key) }; nil })
 		};
 		^synth
+	}
+
+	/* An FxBus amp (AmpSim: 10 s of silent input) frees itself and its bus while
+	   the monitor still writes there. Re-arm it and point the monitor at the new
+	   bus. Deferred so MyFree / Cmd-. (which end the monitor too) win the race. */
+	*prFollowFx { |key, synth, fx|
+		fx.effect !? { |e| e.synth !? { |amp|
+			amp.onFree {
+				SystemClock.sched(0.1, {
+					((monitors[key] === synth) and: { synth.isPlaying }).if {
+						synth.set(\bus, fx.index);
+						this.prFollowFx(key, synth, fx)
+					};
+					nil
+				})
+			}
+		} }
+	}
+
+	/* Take playback synths, so a transport stop can end them: EventList.stop only
+	   cancels sends not yet made, and a started take otherwise plays to its end. */
+	*prTrack { |synth|
+		players.add(synth);
+		synth.onFree { players.remove(synth) };
+		^synth
+	}
+
+	// Free every playing take (not recordings or monitors: stopRecording, unmonitor).
+	// A take still inside its latency bundle has not started: free it once it has.
+	*stopPlaying {
+		var lat = (Server.default.latency ? 0.2) + 0.1;
+		players.copy.do { |synth|
+			synth.isPlaying.if { synth.free } {
+				SystemClock.sched(lat, { synth.isPlaying.if { synth.free }; nil })
+			}
+		};
+		players.clear
 	}
 
 	// nil = every monitor.
@@ -970,11 +1013,11 @@ AudioItem {
 							\pitchMode, ev[\rbPitchMode] ? rbPitchMode
 						];
 						// after the mod synth, so a mapped bus is written before it's read
-						modState.value.notNil.if {
+						AudioItem.prTrack(modState.value.notNil.if {
 							Synth.after(modState.value[1], def, args)
 						} {
 							Synth(def, args)
-						}
+						})
 					})
 				}])
 			};

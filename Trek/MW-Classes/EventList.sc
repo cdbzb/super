@@ -1498,12 +1498,7 @@ EventList {
 				^this
 			};
 			this.prIsAudioFollow(resolved).if {
-				var actions;
-				actions = switch(AudioItem.stretchMode(resolved),
-					\env, { AudioItem.tempoFollowEnvActions(resolved, this, tempoEnv, batchFirstWhen) },
-					\notes, { AudioItem.tempoFollowNoteActions(resolved, this, tempoEnv, batchFirstWhen) },
-					{ AudioItem.tempoFollowActions(resolved, this, tempoEnv, batchFirstWhen) });
-				actions.do { |pair|
+				this.prAudioFollowActions(resolved, tempoEnv, batchFirstWhen).do { |pair|
 					SystemClock.sched(pair[0], { pair[1].value; nil })
 				}
 			} {
@@ -1515,9 +1510,13 @@ EventList {
 						SystemClock.sched(item[\time], { item[\send].value; nil })
 					}
 				} {
+					var split = this.prSplitArmedFollow(resolved, tempoEnv, batchFirstWhen);
+					split[1].do { |pair|
+						SystemClock.sched(pair[0], { pair[1].value; nil })
+					};
 					SystemClock.sched(
 						this.prPreviewDelay(previewOffset, tempoEnv),
-						{ EventList.prStartEffect(resolved.copy).play; nil }
+						{ EventList.prStartEffect(split[0].copy).play; nil }
 					)
 				}
 			}
@@ -2604,12 +2603,61 @@ EventList {
 		}
 	}
 
-	prIsAudioFollow { |ev|
+	// do the event's keys ask for tempo-follow playback, whatever record: says
+	prHasAudioFollowKeys { |ev|
 		^(ev[\type] == \audioItemTempoFollow) or: {
 			(ev[\type] == \audioItem)
 			and: { EventList.followSource(ev).notNil
 				or: { AudioItem.stretchMode(ev) == \notes }
 				or: { AudioItem.timingKeys.any { |k| ev[k].notNil } } }
+		}
+	}
+
+	/* [wall offset from `from`, send] pairs for a tempo-follow audio event: the take
+	   and/or the live input, as its monitor: asks (AudioItem.monitorPlan). */
+	prAudioFollowActions { |ev, tempoEnv, from = 0, wallAt|
+		var plan = AudioItem.monitorPlan(ev);
+		var actions = List[];
+		plan[\input].if {
+			var place = wallAt ?? { { |beat| this.beatToWall(beat, tempoEnv) } };
+			var when = ev[\when] ? 0;
+			var start = when.max(from);
+			var dur = ev[\dur] !? { |d| place.(when + d) - place.(start) };
+			(dur.isNil or: { dur > 0 }).if {
+				actions.add([place.(start) - place.(from), {
+					AudioItem.monitor(AudioItem.eventItemName(ev), ev[\in], ev[\out],
+						ev[\numChannels] ? 1, dur)
+				}])
+			}
+		};
+		plan[\item].if { actions.addAll(this.prAudioFollowTakeActions(ev, tempoEnv, from, wallAt)) };
+		^actions
+	}
+
+	prAudioFollowTakeActions { |ev, tempoEnv, from = 0, wallAt|
+		^switch(AudioItem.stretchMode(ev),
+			\env, { AudioItem.tempoFollowEnvActions(ev, this, tempoEnv, from, wallAt) },
+			\notes, { AudioItem.tempoFollowNoteActions(ev, this, tempoEnv, from, wallAt) },
+			{ AudioItem.tempoFollowActions(ev, this, tempoEnv, from, wallAt) })
+	}
+
+	/* An armed recording of a follow event goes through the sealed \audioItem type,
+	   which cannot follow. If its monitor: also wants the old take, that take comes
+	   from the follow builders and the sealed event keeps only the input.
+	   ^[event to play sealed, follow pairs] */
+	prSplitArmedFollow { |ev, tempoEnv, from = 0, wallAt|
+		var plan = AudioItem.monitorPlan(ev), sealed;
+		(plan[\record] and: { plan[\item] } and: { this.prHasAudioFollowKeys(ev) }).not.if {
+			^[ev, #[]]
+		};
+		sealed = ev.copy;
+		sealed[\monitor] = plan[\input].if { \input } { false };
+		^[sealed, this.prAudioFollowTakeActions(ev, tempoEnv, from, wallAt)]
+	}
+
+	prIsAudioFollow { |ev|
+		^(ev[\type] == \audioItemTempoFollow) or: {
+			this.prHasAudioFollowKeys(ev)
 			and: {
 				((ev[\record] ? false) != true) or: {
 					AudioItem.armed.not.if {
@@ -2675,12 +2723,7 @@ EventList {
 		};
 		this.prIsAudioFollow(ev).if {
 			var fromAbs = place.(from);
-			var actions;
-			actions = switch(AudioItem.stretchMode(ev),
-				\env, { AudioItem.tempoFollowEnvActions(ev, this, tempoEnv, from, place) },
-				\notes, { AudioItem.tempoFollowNoteActions(ev, this, tempoEnv, from, place) },
-				{ AudioItem.tempoFollowActions(ev, this, tempoEnv, from, place) });
-			actions.do { |pair|
+			this.prAudioFollowActions(ev, tempoEnv, from, place).do { |pair|
 				out.add((time: fromAbs + pair[0], send: pair[1], label: \audioItemTempoFollow))
 			};
 			^out
@@ -2713,7 +2756,12 @@ EventList {
 			var send = (((ev[\type] == \audioItem) and: { (ev[\record] ? false) == true })).if {
 				// record-time clock stamp: the \audioItem record branch stores it
 				// under (item, take) so playback can resolve the true source clock
-				var stamped = ev.copy;
+				var split = this.prSplitArmedFollow(ev, tempoEnv, from, place);
+				var stamped = split[0].copy;
+				split[1].do { |pair|
+					out.add((time: place.(from) + pair[0], send: pair[1],
+						label: \audioItemTempoFollow))
+				};
 				stamped[\recordedAgainst] = this.prRecordStamp(stamped, tempoEnv);
 				{ stamped.copy.play }
 			} {

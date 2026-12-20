@@ -82,7 +82,9 @@ AudioItem {
 			   event lists continue to play. */
 			var itemName = AudioItem.eventItemName(currentEnvironment);
 			var directory = folder +/+ itemName;
-			var recording = ~record ? false;
+			// what sounds and whether this pass records: see monitorPlan
+			var plan = AudioItem.monitorPlan(currentEnvironment);
+			var recording = plan[\record];
 			// recording always writes a fresh take — a specified ~take selects which
 			// take to PLAY, it never overwrites an existing recording
 			var takeNum = recording.if
@@ -92,6 +94,14 @@ AudioItem {
 			var path = recording.if
 				{ directory +/+ takeNum ++ "." ++ format }
 				{ AudioItem.takePath(directory, takeNum) };
+			// the take to hear: while recording, the one before the new file. Looked up
+			// here because prepareForRecord below creates the new file.
+			var playTake = recording.if
+				{ ~take ?? { AudioItem.latestTake(directory) } }
+				{ takeNum };
+			var playPath = recording.if { AudioItem.takePath(directory, playTake) } { path };
+			var playable = File.exists(playPath);
+			var playBuffer;
 			var buffer = buffers.at(itemName.asSymbol, takeNum);
 			var recorder = Recorder(Server.default);
 			// dur the user actually set, ignoring the (dur: 5) parent default —
@@ -104,13 +114,20 @@ AudioItem {
 				buffers.at(itemName.asSymbol, takeNum);
 			};
 
-			// Load audio file if it exists
-			File.exists(path).if {
-				(buffer.numFrames.isNil or: (buffer.numFrames == 0)).if {
-					buffer.allocRead(path).updateInfo;
+			playBuffer = (playTake == takeNum).if { buffer } {
+				buffers.at(itemName.asSymbol, playTake) ?? {
+					buffers.put(itemName.asSymbol, playTake, Buffer());
+					buffers.at(itemName.asSymbol, playTake)
 				}
 			};
-			
+
+			// Load audio file if it exists
+			(playable and: { plan[\item] or: { recording.not } }).if {
+				(playBuffer.numFrames.isNil or: (playBuffer.numFrames == 0)).if {
+					playBuffer.allocRead(playPath).updateInfo;
+				}
+			};
+
 			// Set up the event with all the functionality
 			currentEnvironment.putAll((
 				path: path,
@@ -123,72 +140,61 @@ AudioItem {
 				startPos: AudioItem.startSec(currentEnvironment),
 
 			));
-            ~record.if{
-				armed.not.if {
-					// monitor: true and unarmed = rehearsal: live input only, no
-					// fallback playback of the old take
-					(~monitor ? false).if {
-						"AudioItem not armed! monitoring % only".format(itemName).warn;
-						AudioItem.monitor(itemName, ~in, ~out, ~numChannels ? 1, userDur)
-					} {
-						"AudioItem not armed! not recording".warn;
-						~record = false;
-						currentEnvironment.play
-					}
-				} {
-					var nc = ~numChannels ? 1;
-					// the round trip is per-rig (pinned in startup.scd, in no repo) and
-					// the stamp written below freezes it forever. Recording on an
-					// unmeasured rig therefore stamps 0 and the take plays uncompensated
-					// for the rest of its life
-					(AudioItem.roundTripLatency == 0).if {
-						"AudioItem: round trip is 0 — % will be stamped with no latency "
-						"compensation. Measure this rig first: %.measure"
-						.format(itemName,
-							AudioInterface.current ?? "AudioInterface(\\yourRig)").warn
-					};
-					// restarting an item that is still recording closes the old take first
-					recorders[itemName.asSymbol] !? {|r| r.isRecording.if { r.stopRecording } };
-					recorders[itemName.asSymbol] = recorder;
-					~recorder.recHeaderFormat_(format).recSampleFormat_(AudioItem.sampleFormatFor(format));
-					~recorder.prepareForRecord(~path, nc);
-					Server.default.bind{
-						// no dur given -> record until AudioItem.stopRecording(item) or Cmd-.
-						// dur given -> record recTail (default 5s) beyond it in case a tail is needed
-						~recorder.record(~path, ~in ? Server.default.options.numOutputBusChannels, nc,
-							duration: userDur !? (_ + (~recTail ? 5)))
-					};
-					// same lifetime as the recorder; stopRecording(item) also ends it
-					(~monitor ? false).if {
-						AudioItem.monitor(itemName, ~in, ~out, nc, userDur !? (_ + (~recTail ? 5)))
-					};
-					// invalidate cached buffer so next playback reloads from disk
-					buffers.put(itemName.asSymbol, takeNum, Buffer());
-					// record-time clock stamp from EventList.prEmit (§9a step 2):
-					// remembers what this take was recorded against, so playback
-					// can resolve the true source clock even if the list's map
-					// changes (e.g. destructive quantize)
-					~recordedAgainst !? { |stamp|
-						AudioItem.recordedMaps.put(itemName.asSymbol, takeNum, stamp);
-						// persist as a v2 retune-archive version (anchors +
-						// recordedAgainst) so the stamp survives sclang restarts;
-						// a write failure only warns — never aborts the recording
-						TakeArchive.writeStamp(itemName, takeNum, stamp);
-					};
-				}
-            } {
-                // play along: live input to the same out as the take (one FxBus,
-                // one amp). Started before the take so the FxBus is armed once.
-                (~monitor ? false).if {
-                    AudioItem.monitor(itemName, ~in, ~out, ~numChannels ? 1, userDur)
-                };
-                File.exists(path).if {
+			((~record ? false) == true and: { recording.not }).if {
+				"AudioItem not armed! not recording %".format(itemName).warn
+			};
+			// live input to the same out as the take (one FxBus, one amp). Started
+			// before the take so the FxBus is armed once.
+			plan[\input].if {
+				AudioItem.monitor(itemName, ~in, ~out, ~numChannels ? 1,
+					// a recording runs recTail past dur; its monitor lives as long
+					userDur !? { |x| recording.if { x + (~recTail ? 5) } { x } })
+			};
+			recording.if {
+				var nc = ~numChannels ? 1;
+				// the round trip is per-rig (pinned in startup.scd, in no repo) and
+				// the stamp written below freezes it forever. Recording on an
+				// unmeasured rig therefore stamps 0 and the take plays uncompensated
+				// for the rest of its life
+				(AudioItem.roundTripLatency == 0).if {
+					"AudioItem: round trip is 0 — % will be stamped with no latency "
+					"compensation. Measure this rig first: %.measure"
+					.format(itemName,
+						AudioInterface.current ?? "AudioInterface(\\yourRig)").warn
+				};
+				// restarting an item that is still recording closes the old take first
+				recorders[itemName.asSymbol] !? {|r| r.isRecording.if { r.stopRecording } };
+				recorders[itemName.asSymbol] = recorder;
+				~recorder.recHeaderFormat_(format).recSampleFormat_(AudioItem.sampleFormatFor(format));
+				~recorder.prepareForRecord(~path, nc);
+				Server.default.bind{
+					// no dur given -> record until AudioItem.stopRecording(item) or Cmd-.
+					// dur given -> record recTail (default 5s) beyond it in case a tail is needed
+					~recorder.record(~path, ~in ? Server.default.options.numOutputBusChannels, nc,
+						duration: userDur !? (_ + (~recTail ? 5)))
+				};
+				// invalidate cached buffer so next playback reloads from disk
+				buffers.put(itemName.asSymbol, takeNum, Buffer());
+				// record-time clock stamp from EventList.prEmit (§9a step 2):
+				// remembers what this take was recorded against, so playback
+				// can resolve the true source clock even if the list's map
+				// changes (e.g. destructive quantize)
+				~recordedAgainst !? { |stamp|
+					AudioItem.recordedMaps.put(itemName.asSymbol, takeNum, stamp);
+					// persist as a v2 retune-archive version (anchors +
+					// recordedAgainst) so the stamp survives sclang restarts;
+					// a write failure only warns — never aborts the recording
+					TakeArchive.writeStamp(itemName, takeNum, stamp);
+				};
+			};
+			plan[\item].if {
+                playable.if {
                     // resolve ~out before makeBundle: building an Effect or arming an
                     // FxBus can't happen inside the bundle (see Effect.bus, FxBus)
                     var outBus = (~out ? 0).value.asControlInput;
                     // mic takes aren't trimmed on disk: content sits t0 late in the file,
                     // so read from ~start + t0. Unstamped (imported) takes have t0 = 0.
-                    var t0 = AudioItem.prEventT0(currentEnvironment, takeNum);
+                    var t0 = AudioItem.prEventT0(currentEnvironment, playTake);
                     var pan = AudioItem.ownPan(currentEnvironment);
                     // default to s.latency to stay aligned with voices
                     Server.default.makeBundle(
@@ -197,7 +203,7 @@ AudioItem {
                             AudioItem.prTrack({
                                 AudioItem.panned(PlayBuf.ar(
                                     ~numChannels ? 1,
-                                    buffer.bufnum,
+                                    playBuffer.bufnum,
                                     rate: AudioItem.modIn(~rate),
                                     startPos: ((~startPos ? 0) + t0) * Server.default.sampleRate,
                                     doneAction: 2   // free at the end of the file
@@ -208,7 +214,7 @@ AudioItem {
                         }
                     )
                 } {
-                    "AudioItem: no file for item % at %".format(itemName, path).warn
+                    "AudioItem: no file for item % at %".format(itemName, playPath).warn
                 }
             }
 		}, (dur:5)
@@ -219,6 +225,36 @@ AudioItem {
 		monitors = IdentityDictionary.new // Cmd-. already freed the nodes
 	}
 
+	/* The ONE reading of an \audioItem event's monitor:, record: and the armed flag.
+	   ^(input:, item:, record:), three Booleans: does the live input sound, does
+	   the existing take sound, is a new take written. record is true only when
+	   the event says record: true AND AudioItem is armed.
+	     monitor: \input   the live input
+	     monitor: \item    the take (while recording: take:, or the latest before it)
+	     monitor: \both    both. Recording with \item or \both bleeds into an open mic.
+	   With these three, arming never changes what you hear.
+	     monitor: false    (default) the take, or nothing while recording
+	     monitor: true     record: true -> \input, otherwise \both */
+	*monitorPlan { |ev|
+		var wants = (ev[\record] ? false) == true;
+		var record = wants and: { armed };
+		var mode = ev[\monitor] ? false;
+		var sounds;
+		mode.isString.if { mode = mode.asSymbol };
+		(mode == true).if { mode = wants.if { \input } { \both } };
+		sounds = switch(mode,
+			\input, { [true, false] },
+			\item, { [false, true] },
+			\both, { [true, true] },
+			false, { [false, record.not] },
+			{
+				"AudioItem: monitor: must be \\input, \\item, \\both, true or false, got %"
+					.format(mode).warn;
+				[false, record.not]
+			});
+		^(input: sounds[0], item: sounds[1], record: record)
+	}
+
 	/* Live monitor for an item: a synth copying bus `in` (default: first hardware
 	   input) to `out`, outside any bundle so it is as live as the server allows.
 	   out may be an FxBus (AmpSim.fx, Effect.fx): resolved here, which arms it.
@@ -226,7 +262,7 @@ AudioItem {
 	   unmonitor(item), stopRecording(item), MyFree or Cmd-.
 	     AudioItem.monitor(\guit_1, 10, AmpSim.fx("PeaveyBandit_Chan1_saturated", inputChannels: 1));
 	     AudioItem.unmonitor(\guit_1);
-	   From an event: ev.monitor / ev.unmonitor, or the monitor: true key. */
+	   From an event: ev.monitor / ev.unmonitor, or the monitor: key (monitorPlan). */
 	*monitor { |name, in, out = 0, numChannels = 1, dur|
 		var key = name.asSymbol, server = Server.default, bus, synth;
 		this.unmonitor(key);
@@ -1570,7 +1606,7 @@ Take : AudioItem {
 	     ~ev = (type: \audioItem, item: "guit_1", in: 10, out: AmpSim.fx(...));
 	     ~ev.monitor;  ...  ~ev.unmonitor;
 	   For monitoring tied to .play (recording, rehearsal, play-along) set
-	   monitor: true in the event instead. */
+	   monitor: \input or \both in the event instead (AudioItem.monitorPlan). */
 	monitor { |dur|
 		AudioItem.monitor(AudioItem.eventItemName(this), this[\in], this[\out],
 			this[\numChannels] ? 1, dur);

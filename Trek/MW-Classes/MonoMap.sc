@@ -425,6 +425,74 @@ AnchorMap : MonoMap {
 		};
 		^map
 	}
+	/* An Array of beat -> beat maps, one per player: an ensemble that drifts
+	   and keeps listening to itself. Nominal tempo is 1, so the tempo comes
+	   from whatever follows:
+	     AnchorMap.ensemble(5, 300).collect(_ >> AffineMap.bs(0.6))
+	   Each beat a player hears how far their onset is from the mean of all
+	   players (the gap) and corrects for it in two ways: position at once
+	   (correction), and tempo (speedBackUp, slowBackDown). Against that, tempo
+	   drifts, as a sum of layers that forget at different rates (memory).
+	   Every quantity is in beats or a ratio, so jitter scales with the tempo
+	   composed after it. Beat 0 is jittered too and may fall just before 0. */
+	*ensemble { |players = 5, beats = 300,
+		playerDrift = 0.006,     // long-run spread of each player's own tempo (0.006 = 0.6%)
+		groupDrift = 0.001,      // the same, shared by the whole band
+		jitter = 0.01,           // sd of each onset in beats; does not accumulate
+		correction = 0.25,       // alpha: fraction of the gap closed at once, tempo unchanged
+		speedBackUp = 0.08,      // beta when behind the group: tempo change per beat of gap
+		slowBackDown = 0.035,    // beta when ahead of it; about 1:1.7, from Thomson et al.
+		memory = #[2, 10, 50, 250]|    // beats each drift layer takes to forget, >= 1
+		var pulls, weights, step, shared, layers, clocks, periods, onsets;
+		[[\players, players, 1], [\beats, beats, 1]].do { |spec|
+			var name, value, least;
+			#name, value, least = spec;
+			(value.isNumber.not or: { value.asInteger != value } or: { value < least }).if {
+				Error("AnchorMap.ensemble: % must be a positive integer, got %"
+					.format(name, value)).throw
+			}
+		};
+		memory = memory.asArray;
+		(memory.isEmpty or: { memory.any { |m| m.isNumber.not or: { m < 1 } } }).if {
+			Error("AnchorMap.ensemble: memory must be numbers >= 1 (beats), got %"
+				.format(memory)).throw
+		};
+		players = players.asInteger; beats = beats.asInteger;
+		pulls = memory.reciprocal;
+		// every layer gets equal long-run strength, and together they have sd 1
+		weights = pulls.collect { |p| (1 - (1 - p).squared).sqrt } / pulls.size.sqrt;
+		step = { |row, amount|
+			row * (1 - pulls) + weights.collect { |w| 0.0.gauss(w * amount) }
+		};
+		shared = 0 ! pulls.size;
+		layers = { 0 ! pulls.size } ! players;
+		clocks = 0 ! players;
+		periods = 1 ! players;
+		// beats + 1 onsets, so the map covers `beats` whole beats
+		onsets = (beats + 1).collect {
+			var now = clocks + ({ 0.0.gauss(jitter) } ! players);
+			var gaps = now - now.mean;    // positive = behind the group
+			var stretch;
+			shared = step.(shared, groupDrift);
+			layers = layers.collect { |row| step.(row, playerDrift) };
+			stretch = layers.collect { |row| (row.sum + shared.sum).exp };
+			periods = periods - gaps.collect { |gap|
+				gap * (gap > 0).if { speedBackUp } { slowBackDown }
+			};
+			clocks = clocks + (periods * stretch) - (gaps * correction);
+			now
+		}.flop;    // one onset list per player
+		onsets.do { |ys|
+			ys.doAdjacentPairs { |a, b|
+				(b <= a).if {
+					Error("AnchorMap.ensemble: a player's onsets ran backwards (% then %); "
+						"lower jitter (%), the drifts or the corrections"
+						.format(a, b, jitter)).throw
+				}
+			}
+		};
+		^onsets.collect { |ys| this.bb((0 .. beats), ys) }
+	}
 	// args spelled out, not `... rest`: sclang cannot bind keyword args to a
 	// rest parameter and silently drops them (frames would default to \any)
 	*fromAnchors { |xs, ys, fromFrame, toFrame, extendBelow, extendAbove|

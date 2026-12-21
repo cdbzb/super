@@ -294,8 +294,16 @@ AudioItem {
 	}
 
 	/* Preferred AudioItem event identity. `name` remains a compatibility fallback
-	   for saved lists written before `item` separated the asset from the label. */
+	   for saved lists written before `item` separated the asset from the label.
+	   item: may also be a Take (AudioItem.fromFile, AudioItem(\x).take(n)): it is
+	   unpacked in place into its name, and its number becomes take: unless one is
+	   given, so later reads of ~item / ~take see plain values. */
 	*eventItemName { |ev|
+		ev[\item].isKindOf(Take).if {
+			var t = ev[\item];
+			ev[\take] = ev[\take] ? t.num;
+			ev[\item] = t.name;
+		};
 		^ev[\item] ?? {
 			ev[\name] ?? { Error("AudioItem event requires item (or legacy name)").throw }
 		}
@@ -489,7 +497,7 @@ AudioItem {
 	   reads through the recordedMap cache and never builds a Take. */
 	*prEventT0 { |ev, takeNum|
 		this.prMapIncludesLatency(ev).if { ^0 };
-		^this.t0(ev[\item] ?? { ev[\name] }, takeNum)
+		^this.t0(this.eventItemName(ev), takeNum)
 	}
 
 	/* The ONE place that decides a tempo-follow event's source clock — "which beat

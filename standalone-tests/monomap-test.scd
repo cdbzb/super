@@ -1002,5 +1002,90 @@ assertClose.(elS.tempoMap.scaleBeats(0.5).scaleTempo(2).fromBeat(0, 1).timeAt(1)
 		"a list clock accepts the chain");
 }.value;
 
+// ---- trim on every map, and >>.trim ----
+{
+	var swing = MapSeq.swing(1.5, 1), fine = MapSeq.swing(1.5, 0.5);
+	var tempo = AffineMap.bs(0.5, 3);
+	var rubato = AnchorMap.bs([2, 6, 10], [20, 22, 25]);
+	// trimmed.at(x - lo) == chain.at(x) across [lo, hi]
+	var agrees = { |trimmed, chain, lo, hi|
+		trimmed.isKindOf(AnchorMap)
+		and: { (trimmed.xs.first == 0) and: { (trimmed.xs.last - (hi - lo)).abs < 1e-9 } }
+		and: {
+			(0 .. 200).every { |i|
+				var x = lo + ((hi - lo) * i / 200);
+				(trimmed.at(x - lo) - chain.at(x)).abs < 1e-9
+			}
+		}
+	};
+	var chain, r;
+
+	chain = swing >> tempo;
+	r = chain.trim(0, 64);
+	assert.(agrees.(r, chain, 0, 64), "trim: an infinite groove over a tempo, exact");
+	assert.(r.mapsDimensions(\beat, \sec), "trim keeps the chain's axes");
+	assertClose.(r.ys.first, 3, "trim leaves the seconds alone");
+	assert.(agrees.(chain.trim(0.3, 7.7), chain, 0.3, 7.7), "trim: mid-cycle bounds");
+	assert.(agrees.(chain.trim(-3.4, 2), chain, -3.4, 2), "trim: a start below 0");
+	assert.(agrees.(chain.trim(5, 5.1), chain, 5, 5.1), "trim: a span inside one piece");
+	assert.(agrees.(swing.trim(1, 5), swing, 1, 5), "trim: a bare infinite MapSeq");
+	assert.(agrees.(tempo.trim(2, 6), tempo, 2, 6), "trim: an AffineMap");
+	chain = fine >> swing >> tempo;
+	assert.(agrees.(chain.trim(0, 16), chain, 0, 16), "trim: two infinite grooves at different scales");
+	assertArr.((fine >> swing).trim(0, 1).ys, [0, 0.36, 0.6, 0.84, 1], "nested swing splits 60:40 twice");
+	assert.(EventList.new.tempoMap_(chain.trim(0, 16)).tempoMap.isKindOf(AnchorMap),
+		"a list clock accepts a trimmed infinite chain");
+
+	// missing bounds come from the finite links
+	chain = swing >> rubato;
+	r = chain.trim;
+	assert.(agrees.(r, chain, 2, 10), "trim with no bounds covers the finite map");
+	assertClose.(r.ys.last, 25, "and ends where the finite map ends");
+	assert.(agrees.(chain.trim(4), chain, 4, 10), "trim(from) runs to the finite map's end");
+	chain = swing >> rubato >> AnchorMap.ss([0, 23], [0, 30]);
+	assert.(agrees.(chain.trim, chain, 2, chain.invAt(30)), "trim: the overlap of two finite maps");
+	assert.(throws.({ (rubato >> AnchorMap.ss([0, 5], [0, 5])).trim }),
+		"trim refuses finite maps that never overlap");
+	assert.(throws.({ (swing >> tempo).trim }), "trim needs a length from somewhere");
+	assert.(throws.({ (swing >> tempo).trim(nil, 8) }), "and both ends of it");
+	assert.(throws.({ (swing >> tempo).trim(4, 4) }), "trim refuses an empty span");
+	assert.(throws.({ (swing >> tempo).trim(0, inf) }), "trim refuses an infinite bound");
+
+	// end policies
+	r = AnchorMap.bs([2, 6, 10], [20, 22, 25], \error, \error);
+	chain = swing >> r;
+	assert.((chain.trim.extendBelow == \error) and: { chain.trim.extendAbove == \error },
+		"trim keeps \\error on ends that were not cut");
+	assert.((chain.trim(3, 9).extendBelow == \carry) and: { chain.trim(3, 9).extendAbove == \carry },
+		"a cut end carries");
+	assert.(agrees.(chain.trim, swing >> rubato, 2, 10), "\\error ends trim to the same map");
+	assert.(throws.({ chain.trim(0, 12) }), "trim refuses to run past an \\error end");
+
+	// functions, and MapSeqs whose cells hold an infinite groove
+	assert.(throws.({
+		(swing >> FunctionMap({ |x| x * 2 }, { |y| y / 2 }, nil, \beat, \sec)).trim(0, 4)
+	}), "trim refuses a FunctionMap");
+	chain = MapSeq([AnchorMap.bb([0, 4], [0, 4]) >> swing], inf) >> tempo;
+	assert.(agrees.(chain.trim(1, 9), chain, 1, 9), "trim: cells that hold an infinite groove");
+	chain = AnchorMap.bs([0, 1, 2], [0, 0.4, 1]).mq(3);
+	assert.(agrees.(chain.trim, chain, 0, 6), "trim: a finite MapSeq covers its passes");
+
+	// the input axis decides the unit, and its origin moves with the renumbering
+	r = AnchorMap([0, 10, 30], [0, 11, 33], MapFrame(\sec, 12), \sec).trim(10, 30);
+	assertArr.(r.xs, [0, 20], "a sec -> sec map trims on seconds");
+	assert.(r.fromFrame.origin == 22, "a Number origin on the input moves by from");
+	r = AnchorMap([0, 10, 30], [0, 11, 33], MapFrame(\sec, \absolute), \sec);
+	assert.(r.trim(10, 30).fromFrame.origin == 10, "an \\absolute input becomes one counted from `from`");
+	assert.(r.trim(0, 30).fromFrame.origin == \absolute, "and stays \\absolute when nothing moved");
+	r = AnchorMap([0, 4, 8], [0, 2, 5], \beat, MapFrame(\sec, 12));
+	assert.((swing >> r).trim(4, 8).secOrigin == 12, "a list clock's origin survives trim");
+
+	assertArr.((swing >> rubato).fromBeat(2, 6).xs, (swing >> rubato).trim(2, 6).xs, "fromBeat is trim");
+	r = swing >>.trim rubato;
+	assertArr.(r.ys, (swing >> rubato).trim.ys, ">>.trim is (a >> b).trim");
+	assert.((fine >> swing >>.trim rubato).isKindOf(AnchorMap), ">>.trim trims everything to its left");
+	assert.(throws.({ swing >>.trm rubato }), ">> refuses an adverb it does not know");
+}.value;
+
 (h[\report].() == 0).if { 0.exit } { 1.exit };
 )

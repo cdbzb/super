@@ -77,8 +77,60 @@ MonoMap {
 	domain { ^nil }
 	range { var d = this.domain; ^d !? { [this.at(d[0]), this.at(d[1])] } }
 
-	// f >> g : apply f, then g. Dimension-checked in ComposedMap's constructor.
-	>> { |outer| ^ComposedMap([this, outer]) }
+	/* f >> g : apply f, then g. Dimension-checked in ComposedMap's constructor.
+	   f >>.trim g is (f >> g).trim: everything to its left is trimmed too. */
+	>> { |outer, adverb|
+		var chain = ComposedMap([this, outer]);
+		adverb.isNil.if { ^chain };
+		(adverb == \trim).if { ^chain.trim };
+		Error("MonoMap >>: unknown adverb %, expected >>.trim".format(adverb)).throw
+	}
+
+	/* The span [from, to] of the INPUT axis (beats on a beat -> sec map, seconds
+	   on a sec -> sec one) as a finite AnchorMap. Input positions are renumbered
+	   so `from` becomes 0; output positions are left alone. An infinite MapSeq is
+	   tiled just far enough, so the result is exact, never sampled. A missing
+	   bound comes from the finite maps involved: the stretch they all cover,
+	   traced back to the input axis. Past a cut end the result carries on at its
+	   last piece's slope, so a trimmed groove stops grooving there. */
+	trim { |from, to|
+		var span = this.prFiniteSpan, lo, hi, policy, finite;
+		(span.isNil and: { from.isNil or: { to.isNil } }).if {
+			Error("%.trim: nothing finite here to take a length from, pass from and to"
+				.format(this.class)).throw
+		};
+		lo = from ?? { span[0] };
+		hi = to ?? { span[1] };
+		[lo, hi].do { |v|
+			(v.isNumber and: { v.abs < inf }).not.if {
+				Error("%.trim: from and to must be finite numbers, got % and %"
+					.format(this.class, lo, hi)).throw
+			}
+		};
+		(hi <= lo).if {
+			Error("%.trim: need from < to, got % and %".format(this.class, lo, hi)).throw
+		};
+		/* the finite form below always carries, so an explicit bound past an
+		   \error end has to be refused here */
+		from !? { this.at(from) };
+		to !? { this.at(to) };
+		finite = this.prFiniteOver(lo, hi);
+		finite.isKindOf(AffineMap).if { finite = finite.asAnchorMap(lo, hi) };
+		policy = this.prEndPolicies;
+		^AnchorMap(finite.xs, finite.ys, finite.fromFrame, finite.toFrame).trim(lo, hi)
+			.prWithPolicies(
+				(span.notNil and: { lo <= span[0] }).if { policy[0] } { \carry },
+				(span.notNil and: { hi >= span[1] }).if { policy[1] } { \carry })
+	}
+	/* the older name, kept because the old tempo maps answer it */
+	fromBeat { |from, to| ^this.trim(from, to) }
+
+	// input interval covered by every finite map in here; nil when none is finite
+	prFiniteSpan { ^this.domain }
+	prEndPolicies { ^[extendBelow, extendAbove] }
+	/* An AffineMap or an AnchorMap equal to this map on [lo, hi]. Its ends carry:
+	   trim checks the bounds and restores the policies. */
+	prFiniteOver { |lo, hi| ^this.subclassResponsibility(thisMethod) }
 
 	/* Output-side arithmetic: (m + c).at(x) == m.at(x) + c and
 	   (m * k).at(x) == m.at(x) * k, k > 0 so the map stays increasing. Input-side
@@ -324,6 +376,7 @@ AffineMap : MonoMap {
 		};
 		^AnchorMap([lo, hi], [this.at(lo), this.at(hi)], fromFrame, toFrame, \carry, \carry)
 	}
+	prFiniteOver { |lo, hi| ^this }
 	// output-side arithmetic folds into the coefficients
 	+ { |c| ^AffineMap(scale, offset + this.prOutputNumber(c, '+'), fromFrame, toFrame) }
 	* { |k| ^AffineMap(scale * this.prOutputScale(k), offset * k, fromFrame, toFrame) }
@@ -927,30 +980,40 @@ AnchorMap : MonoMap {
 		}
 	}
 
-	/* The span [from, to] as its own map, beats re-zeroed: fromBeat(8) answers a
-	   map whose beat 0 is this map's beat 8 — the same contract as
-	   MIDIItemTempoMap.fromBeat, so `fromBeat(8).quantize(1, 0, 6)` addresses
-	   the trimmed map's beats. Seconds are NOT re-zeroed: the first anchor's
-	   output keeps the absolute placement that the old map kept in t0. from/to
-	   default to the ends and may lie outside the domain (read through the
-	   extension policy, like the old map's timeAt). slices is the form that
-	   keeps the original beat numbers. */
-	fromBeat { |from, to|
+	/* MonoMap.trim on a map that is already anchors. trim(8) answers a map whose
+	   beat 0 is this map's beat 8, the contract of MIDIItemTempoMap.fromBeat, so
+	   `trim(8).quantize(1, 0, 6)` addresses the trimmed map's beats. Seconds are
+	   NOT re-zeroed: the first anchor's output keeps the absolute placement that
+	   the old map kept in t0. from/to default to the ends and may lie outside the
+	   domain (read through the extension policy, like the old map's timeAt).
+	   slices is the form that keeps the original beat numbers. */
+	trim { |from, to|
 		var lo = from ? xs.first, hi = to ? xs.last, cellXs, cellYs;
 		(hi <= lo).if {
-			Error("AnchorMap.fromBeat: need from < to, got % and %".format(lo, hi)).throw
+			Error("AnchorMap.trim: need from < to, got % and %".format(lo, hi)).throw
 		};
 		cellXs = [lo]; cellYs = [this.prAnchorY(lo)];
 		xs.do { |x, i|
 			((x > lo) and: { x < hi }).if { cellXs = cellXs.add(x); cellYs = cellYs.add(ys[i]) }
 		};
 		cellXs = cellXs.add(hi); cellYs = cellYs.add(this.prAnchorY(hi));
-		^AnchorMap(cellXs - lo, cellYs, fromFrame, toFrame,
+		^AnchorMap(cellXs - lo, cellYs, this.prRenumberedFrame(lo), toFrame,
 			(lo <= xs.first).if { extendBelow } { \carry },
 			(hi >= xs.last).if { extendAbove } { \carry })
 	}
-	/* pre-rename name, kept so old MIDIItemTempoMap call sites read the same */
-	trim { |from, to| ^this.fromBeat(from, to) }
+	/* fromFrame once input position lo is renumbered 0: a Number origin moves by
+	   lo, and an \absolute axis becomes one counted from lo */
+	prRenumberedFrame { |lo|
+		((lo != 0) and: { fromFrame.origin == \absolute }).if {
+			^MapFrame(fromFrame.dimension, lo)
+		};
+		^fromFrame.shiftedBy(lo)
+	}
+	prWithPolicies { |below, above|
+		((below == extendBelow) and: { above == extendAbove }).if { ^this };
+		^AnchorMap(xs, ys, fromFrame, toFrame, below, above)
+	}
+	prFiniteOver { |lo, hi| ^this.prWithPolicies(\carry, \carry) }
 
 	/* Legacy MIDIItemTempoMap readers, beat -> sec maps only. times and beats are
 	   measured from the first anchor, as the old map's were (its t0 held the
@@ -1633,6 +1696,37 @@ ComposedMap : MonoMap {
 	invAt { |y| var v = y; maps.reverseDo { |m| v = m.invAt(v) }; ^v }
 	inverse { ^ComposedMap(maps.reverse.collect(_.inverse)) }
 	domain { ^maps.first.domain }
+	/* Walk the chain, narrowing [lo, hi] wherever a link's domain is tighter than
+	   what reaches it. A bound is only pulled back from inside that image, so no
+	   \error end upstream can refuse it. */
+	prFiniteSpan {
+		var lo, hi;
+		maps.do { |m, i|
+			var d = m.prFiniteSpan, a, b;
+			d.notNil.if {
+				lo.notNil.if { a = this.prThrough(lo, i); b = this.prThrough(hi, i) };
+				(a.notNil and: { (b <= d[0]) or: { a >= d[1] } }).if {
+					Error("ComposedMap.trim: % is never reached, its input covers % but the "
+						"links before it only give %".format(m, d, [a, b])).throw
+				};
+				(a.isNil or: { a < d[0] }).if { lo = this.prPullback(d[0], i) };
+				(b.isNil or: { b > d[1] }).if { hi = this.prPullback(d[1], i) }
+			}
+		};
+		^lo !? { [lo, hi] }
+	}
+	// x through the first n links, and back again
+	prThrough { |x, n| n.do { |j| x = maps[j].at(x) }; ^x }
+	prPullback { |y, n| n.reverseDo { |j| y = maps[j].invAt(y) }; ^y }
+	prEndPolicies { ^[this.prExtendPolicy(\extendBelow), this.prExtendPolicy(\extendAbove)] }
+	prFiniteOver { |lo, hi|
+		var a = lo, b = hi;
+		^ComposedMap(maps.collect { |m|
+			var f = m.prFiniteOver(a, b);
+			a = f.at(a); b = f.at(b);
+			f
+		}).bake
+	}
 	// rebind the chain's outer ends; interior frames are already consistent
 	withFrames { |fromFrame, toFrame|
 		// guarded: maps[1..0] is a DESCENDING range in sclang, not an empty slice
@@ -1876,6 +1970,22 @@ MapSeq : MonoMap {
 	}
 
 	domain { ^(repeats == inf).if { nil } { [0, repeats * cycleIn] } }
+	/* Whole cycles covering [lo, hi], as anchors. trim on a cell turns one that
+	   only bakes over a finite range (it holds an infinite MapSeq) into anchors;
+	   cells are shapes, so renumbering its input costs nothing. */
+	prFiniteOver { |lo, hi|
+		var first = 0, n = repeats, b;
+		(repeats == inf).if {
+			first = (lo / cycleIn).floor;
+			n = ((hi / cycleIn).ceil - first).max(1).asInteger
+		};
+		b = MapSeq(cells.collect(_.trim), n, fromFrame, toFrame).bake;
+		b.isKindOf(AnchorMap).not.if {
+			Error("MapSeq.trim: the cells do not flatten to anchors (got %)"
+				.format(b.class)).throw
+		};
+		^AnchorMap(b.xs + (first * cycleIn), b.ys + (first * cycleOut), fromFrame, toFrame)
+	}
 
 	at { |x|
 		var p, local, k, hiIn;
@@ -2056,6 +2166,10 @@ FunctionMap : MonoMap {
 		this.prSetPolicy(below, above);
 	}
 	domain { ^prDomain }
+	prFiniteOver { |lo, hi|
+		Error("FunctionMap.trim: a function has no anchors to cut. Freeze it with "
+			".sample(n) first").throw
+	}
 	// cached: each end costs a call into the wrapped function
 	range { ^prDomain !? { prRange ?? { prRange = [func.value(prDomain[0]), func.value(prDomain[1])] } } }
 

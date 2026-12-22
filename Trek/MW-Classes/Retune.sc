@@ -20,6 +20,7 @@
 // snapshot, one with only anchors + recordedAgainst is a record stamp — presence is
 // the discriminator.
 TakeArchive {
+	classvar <>stampSeconds = 300;   // see prStampAnchors
 	*folder { ^AudioItem.folder +/+ "_retune" }
 	*dir { |name, num| ^this.folder +/+ (name.asString ++ "_" ++ num.asString) }
 	*path { |name, num, v| ^this.dir(name, num) +/+ (v.asString ++ ".retune") }
@@ -107,10 +108,16 @@ TakeArchive {
 	// curved stretches well under a millisecond. One padding beat past all tempo
 	// structure makes the final segment's slope the carried tail tempo, so
 	// AnchorTempoMap's \carry extrapolation reproduces beatToWall beyond the map.
+	/* An infinite clock has no end, and the take's length is not known yet (this
+	   runs as recording starts). Its own breakpoints are stored for the next
+	   stampSeconds, which is exact; a closing 64-beat span then carries on at the
+	   clock's mean tempo, without the groove. */
 	*prStampAnchors { |stamp|
 		var sl = stamp[\list], env = stamp[\tempoEnv], sb0 = stamp[\when] ? 0;
 		var w0 = sl.beatToWall(sb0, env);
-		var mapEnd = sl.tempoMap.notNil.if({ sl.tempoMap.beatDomain.last }, { 0 });
+		var clock = sl.tempoMap;
+		var infinite = clock.isKindOf(MonoMap) and: { clock.isKindOf(AnchorMap).not };
+		var mapEnd = (clock.isNil or: { infinite }).if({ 0 }, { clock.beatDomain.last });
 		var envEnd = env.notNil.if({ env.times.sum }, { 0 });
 		var endBeat = max(mapEnd, envEnd).max(sb0 + 1) + 1;
 		var step = ((endBeat - sb0) / 2048).max(0.25);
@@ -121,6 +128,11 @@ TakeArchive {
 		env !? { ([0] ++ env.times.integrate).do { |b|
 			((b > sb0) and: { b < endBeat }).if { beats.add(b) }
 		} };
+		infinite.if {
+			last = sl.wallToBeat(w0 + stampSeconds, env).max(endBeat);
+			beats.addAll(clock.trim(sb0, last).xs + sb0);
+			beats.add(last + 64)
+		};
 		sorted = beats.asArray.sort;
 		out = List[];
 		last = nil;

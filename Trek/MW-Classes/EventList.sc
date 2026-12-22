@@ -1659,12 +1659,16 @@ EventList {
 	   beatDur) or a concrete beat -> sec AnchorMap NORMALIZED to start at beat 0,
 	   second 0: a list clock is a shape read from beat 0, so prBaseWallAt answers
 	   timeAt(beat) with no origin to subtract. The seconds removed go to t0.
-	   Accepted: an AnchorMap; any MonoMap that bakes to one (a FunctionMap or an
-	   infinite MapSeq is refused: freeze it with .sample(n)); a MIDIItemTempoMap or
+	   Accepted: an AnchorMap; any MonoMap that bakes to one; a chain holding an
+	   infinite MapSeq, kept as it is so the groove never runs out (a FunctionMap is
+	   refused: freeze it with .sample(n)); a MIDIItemTempoMap or
 	   AnchorTempoMap, curved ones included (read exactly from their breakpoints);
 	   a legacy TempoMap; an Array, concatenated in order (trim closing spans with
 	   fromBeat first). Anything else is refused. A concrete AnchorMap costs no
-	   more per lookup than the old AnchorTempoMap did. */
+	   more per lookup than the old AnchorTempoMap did.
+	   An infinite clock has no first anchor to become beat 0: its own beat 0 is
+	   the list's, only the seconds shift. Edits (quantize, setBpm, alignTo...)
+	   need anchors, so trim it first. */
 	tempoMap_ { |map|
 		var m, x0, y0;
 		map.isArray.if {
@@ -1676,15 +1680,20 @@ EventList {
 		map.isNil.if {
 			tempoMap = nil; t0 = 0
 		} {
-			m = this.prAsAnchorMap(map);
-			x0 = m.xs.first; y0 = m.ys.first;
+			m = this.prAsClockMap(map);
+			m.isKindOf(AnchorMap).if { x0 = m.xs.first; y0 = m.ys.first } { y0 = m.at(0) };
 			// Another list's clock (or a slice / edit of one) carries its t0 as a
 			// Number origin on the seconds frame: add it, so the take recorded
 			// against that list still lands. An \absolute map's y0 already is
 			// take time; a hand-built one (origin nil) starts the list at its y0.
 			t0 = (m.secOrigin ? 0) + y0;
-			tempoMap = AnchorMap(m.xs - x0, m.ys - y0,
-				m.fromFrame, MapFrame(\sec, t0), m.extendBelow, m.extendAbove);
+			tempoMap = m.isKindOf(AnchorMap).if {
+				AnchorMap(m.xs - x0, m.ys - y0,
+					m.fromFrame, MapFrame(\sec, t0), m.extendBelow, m.extendAbove)
+			} {
+				((y0 == 0).if { m } { m + y0.neg })
+					.withFrames(m.fromFrame, MapFrame(\sec, t0))
+			};
 		};
 		// The beat->wall integral is keyed on tempoEnv IDENTITY only, but its
 		// cumulative sums (prWallCum / prWallBase / prWallSubs) are integrals of
@@ -1704,7 +1713,8 @@ EventList {
 		}
 	}
 
-	prAsAnchorMap { |map|
+	// an AnchorMap, or a symbolic chain when an infinite MapSeq keeps it from baking
+	prAsClockMap { |map|
 		var m = case
 			{ map.isKindOf(MonoMap) } { map.bake }
 			{ map.isKindOf(MIDIItemTempoMap) } {
@@ -1721,10 +1731,9 @@ EventList {
 		   the same line as anchors at beats 0 and 1: exact under \carry, and its
 		   offset becomes the list's t0 below */
 		m.isKindOf(AffineMap).if { m = m.asAnchorMap(0, 1) };
-		m.isKindOf(AnchorMap).not.if {
-			Error(("EventList.tempoMap_: a list clock needs anchors, and % stayed "
-				"symbolic under bake. Freeze a FunctionMap with .sample(n), or give "
-				"a MapSeq finite repeats").format(m.class)).throw
+		m.prIsPiecewise.not.if {
+			Error(("EventList.tempoMap_: % holds a FunctionMap, which a list clock "
+				"cannot. Freeze it with .sample(n)").format(m.class)).throw
 		};
 		m.mapsDimensions(\beat, \sec).not.if {
 			Error(("EventList.tempoMap_: a list clock maps beat -> sec, this one maps "
@@ -1809,6 +1818,10 @@ EventList {
 	prMapEdit { |func|
 		var edited, keep = t0;
 		tempoMap.isNil.if { ^this };
+		tempoMap.isKindOf(AnchorMap).not.if {
+			Error("EventList: this list's clock is infinite and an edit needs anchors. "
+				"Cut it first: e.tempoMap = e.tempoMap.trim(0, beats)").throw
+		};
 		edited = func.(tempoMap);
 		edited.isKindOf(MonoMap).not.if {
 			Error("EventList.prMapEdit: map edit answered %, expected a MonoMap"

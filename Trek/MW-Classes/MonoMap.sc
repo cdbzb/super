@@ -131,6 +131,9 @@ MonoMap {
 	/* An AffineMap or an AnchorMap equal to this map on [lo, hi]. Its ends carry:
 	   trim checks the bounds and restores the policies. */
 	prFiniteOver { |lo, hi| ^this.subclassResponsibility(thisMethod) }
+	/* built from lines and anchors alone, so every lookup is a bounded search and
+	   none can call back into a list: what an EventList clock may be */
+	prIsPiecewise { ^false }
 
 	/* Output-side arithmetic: (m + c).at(x) == m.at(x) + c and
 	   (m * k).at(x) == m.at(x) * k, k > 0 so the map stays increasing. Input-side
@@ -377,6 +380,7 @@ AffineMap : MonoMap {
 		^AnchorMap([lo, hi], [this.at(lo), this.at(hi)], fromFrame, toFrame, \carry, \carry)
 	}
 	prFiniteOver { |lo, hi| ^this }
+	prIsPiecewise { ^true }
 	// output-side arithmetic folds into the coefficients
 	+ { |c| ^AffineMap(scale, offset + this.prOutputNumber(c, '+'), fromFrame, toFrame) }
 	* { |k| ^AffineMap(scale * this.prOutputScale(k), offset * k, fromFrame, toFrame) }
@@ -1014,6 +1018,7 @@ AnchorMap : MonoMap {
 		^AnchorMap(xs, ys, fromFrame, toFrame, below, above)
 	}
 	prFiniteOver { |lo, hi| ^this.prWithPolicies(\carry, \carry) }
+	prIsPiecewise { ^true }
 
 	/* Legacy MIDIItemTempoMap readers, beat -> sec maps only. times and beats are
 	   measured from the first anchor, as the old map's were (its t0 held the
@@ -1715,6 +1720,7 @@ ComposedMap : MonoMap {
 		};
 		^lo !? { [lo, hi] }
 	}
+	prIsPiecewise { ^maps.every(_.prIsPiecewise) }
 	// x through the first n links, and back again
 	prThrough { |x, n| n.do { |j| x = maps[j].at(x) }; ^x }
 	prPullback { |y, n| n.reverseDo { |j| y = maps[j].invAt(y) }; ^y }
@@ -1970,6 +1976,7 @@ MapSeq : MonoMap {
 	}
 
 	domain { ^(repeats == inf).if { nil } { [0, repeats * cycleIn] } }
+	prIsPiecewise { ^cells.every(_.prIsPiecewise) }
 	/* Whole cycles covering [lo, hi], as anchors. trim on a cell turns one that
 	   only bakes over a finite range (it holds an infinite MapSeq) into anchors;
 	   cells are shapes, so renumbering its input costs nothing. */
@@ -2290,7 +2297,8 @@ FunctionMap : MonoMap {
 			};
 			Error("MonoMap.asAnchorTempoMap: % stayed symbolic under bake (a FunctionMap "
 				"link cannot fuse, and a MapSeq with infinite repeats has no finite anchor "
-				"table). Freeze explicitly with .sample(n), or give MapSeq finite repeats "
+				"table). Cut an infinite MapSeq with .trim(from, to); freeze a FunctionMap "
+				"with .sample(n)"
 				.format(baked.class)).throw
 		};
 		// Orientation comes from the frame DIMENSIONS, never from a guess about

@@ -173,7 +173,9 @@ Two separate vocabularies, never mixed:
 `EventList.tempoMap` is `nil` or a concrete beat -> sec `AnchorMap`, normalized to
 start at beat 0, second 0, with the removed seconds offset kept as the list's `t0`.
 `tempoMap_` converts everything else on the way in (old maps, curved ones exactly,
-`TempoMap`, any MonoMap that bakes to anchors) and refuses the rest. MonoMap
+`TempoMap`, any MonoMap that bakes to anchors) and refuses the rest. Since
+2026-12-22 a chain holding an infinite `MapSeq` is accepted too and kept symbolic:
+its own beat 0 is the list's, and edits need a `trim(from, to)` first. MonoMap
 methods work on `e.tempoMap` directly. The player side (`MIDIItemPlayer`,
 `Take.tempoMap`) still holds the old form.
 

@@ -1087,5 +1087,104 @@ assertClose.(elS.tempoMap.scaleBeats(0.5).scaleTempo(2).fromBeat(0, 1).timeAt(1)
 	assert.(throws.({ swing >>.trm rubato }), ">> refuses an adverb it does not know");
 }.value;
 
+// ---- an infinite clock on an EventList ----
+{
+	var chain = MapSeq.swing(1.5, 0.5) >> MapSeq.swing(1.5, 1) >> AffineMap.bs(0.5, 3);
+	// the same clock cut far past anything read here: the two must agree everywhere
+	var pair = { |fill|
+		[chain, chain.trim(0, 400)].collect { |map, i|
+			var l = EventList(("infClock" ++ i).asSymbol).clear;
+			l.tempoMap = map;
+			fill.value(l);
+			l
+		}
+	};
+	var same = { |a, b, tol = 1e-9|
+		(a.size == b.size) and: { a.notEmpty } and: {
+			a.every { |x, i| (x - b[i]).abs < tol }
+		}
+	};
+	var sched = { |l, from| l.prepare(100, from).collect { |i| i[\time] }.asArray.sort };
+	var b2w = { |l| var env = l.tempoEnv; (0, 0.1 .. 200).collect { |b| l.beatToWall(b, env) } };
+	var w2b = { |l| var env = l.tempoEnv; (0, 0.13 .. 90).collect { |b| l.wallToBeat(b, env) } };
+	var take = { |l|
+		MIDIItemPlayer(List.newFrom([0, 0.5, 1.5, 2.25].collect { |t|
+			(midicmd: \noteOn, type: \mk, midinote: 60, amp: 0.5, timestamp: t, sustain: 0.2, dur: 0.2)
+		}), nil)
+	};
+	var ls, inf_, fin, stamp, anchors, map;
+
+	ls = pair.value { |l| (0, 0.25 .. 90).do { |b| l.add(b, foo: b) } };
+	#inf_, fin = ls;
+	assert.(inf_.tempoMap.isKindOf(ComposedMap) and: { inf_.tempoMap.domain.isNil },
+		"an infinite clock is kept symbolic");
+	assertClose.(inf_.tempoMap.at(0), 0, "and its beat 0 sits at second 0");
+	assertClose.(inf_.t0, 3, "with the offset moved to t0");
+	assertClose.(inf_.tempoMap.secOrigin, 3, "which rides on the clock's seconds axis");
+	assert.(same.(b2w.(inf_), b2w.(fin)), "infinite clock: beatToWall");
+	assert.(same.(w2b.(inf_), w2b.(fin)), "infinite clock: wallToBeat");
+	assert.(same.(sched.(inf_, 0), sched.(fin, 0)), "infinite clock: the schedule from 0");
+	assert.(same.(sched.(inf_, 60.3), sched.(fin, 60.3)), "infinite clock: the schedule from mid-list");
+	assertClose.(inf_.beatToWall(1001) - inf_.beatToWall(1000), 0.5, "beat 1000 still runs at tempo", 1e-9);
+	assertClose.(inf_.beatToWall(1000.5) - inf_.beatToWall(1000), 0.3, "and still swings", 1e-9);
+	inf_.tempoMap = inf_.tempoMap;
+	assertClose.(inf_.t0, 3, "reassigning a list's own clock changes nothing");
+	assertClose.(inf_.copy.beatToWall(77.3), fin.beatToWall(77.3), "copy carries the infinite clock", 1e-9);
+	assertClose.(inf_.prClockSnapshot.t0, 3, "the clock snapshot keeps t0");
+	assertClose.(inf_.prClockSnapshot.beatToWall(77.3), fin.beatToWall(77.3),
+		"and answers the same clock", 1e-9);
+
+	ls = pair.value { |l|
+		(0, 0.25 .. 40).do { |b| l.add(b, foo: b) };
+		l.add(0, tempoTrack: 1);
+		l.add(4, tempoTrack: Tuple3(1.5, 4, \lin));
+		l.add(20, tempoTrack: 0.8)
+	};
+	assert.(same.(b2w.(ls[0]), b2w.(ls[1])), "infinite clock under \\tempoTrack: beatToWall");
+	assert.(same.(w2b.(ls[0]), w2b.(ls[1]), 1e-6), "infinite clock under \\tempoTrack: wallToBeat");
+	assert.(same.(sched.(ls[0], 6.1), sched.(ls[1], 6.1)), "infinite clock under \\tempoTrack: schedule");
+
+	ls = pair.value { |l|
+		var parent = EventList((l.name.asString ++ "Parent").asSymbol).clear;
+		(0, 0.25 .. 20).do { |b| l.add(b, foo: b) };
+		parent.tempoMap = l.tempoMap;
+		parent.add(2, type: \eventList, eventList: l, align: 0.4);
+		parent.add(30, type: \eventList, eventList: l, followTrack: true);
+		parent.add(60, type: \mi2, player: take.(l), followTrack: \list);
+		parent
+	};
+	assert.(same.(sched.(ls[0], 0), sched.(ls[1], 0)), "infinite clocks nest, align and carry \\mi2");
+
+	// edits need anchors
+	assert.(throws.({ inf_.quantize(0.5) }), "an edit on an infinite clock is refused");
+	assert.(inf_.tempoMap.isKindOf(ComposedMap), "and leaves the clock alone");
+	inf_.tempoMap = inf_.tempoMap.trim(0, 16);
+	assertClose.(inf_.t0, 3, "a list's own clock keeps its t0 through trim");
+	inf_.quantize(1);
+	assertClose.(inf_.beatToWall(0.25), 0.125, "trimmed, it can be edited");
+
+	// a groove over a finite rubato, and what stays refused
+	fin.tempoMap = MapSeq.swing(1.5, 1) >> AnchorMap.bs([0, 8, 16], [0, 4, 9]);
+	assertClose.(fin.beatToWall(100.5) - fin.beatToWall(100), 0.6 * 5 / 8,
+		"past a finite rubato the groove goes on at its last tempo", 1e-9);
+	fin.tempoMap = AnchorMap.bs([0, 1, 2], [0, 0.4, 1]).mq(inf);
+	assertClose.(fin.beatToWall(201), 100.4, "a bare infinite MapSeq is a clock");
+	assert.(throws.({
+		fin.tempoMap = MapSeq.swing(1.5) >> FunctionMap({ |x| x * 2 }, { |y| y / 2 }, nil, \beat, \sec)
+	}), "a FunctionMap inside an infinite chain is refused");
+	assert.(throws.({ fin.tempoMap = MapSeq.swing(1.5) }), "a beat -> beat groove alone is refused");
+
+	// a take recorded against it: its stamp is exact for stampSeconds, then keeps the tempo
+	ls = pair.value { |l| l.add(0, tempoTrack: 1); l.add(4, tempoTrack: Tuple3(1.2, 2, \lin)) };
+	stamp = (list: ls[0].prClockSnapshot, tempoEnv: ls[0].tempoEnv, when: 5.3);
+	anchors = TakeArchive.prStampAnchors(stamp);
+	map = AnchorMap(anchors.collect(_[\beat]), anchors.collect(_[\src]), \beat, \sec);
+	assert.((8, 8.1 .. 390).every { |b|
+		(map.at(b) - (ls[1].beatToWall(b, ls[1].tempoEnv) - ls[1].beatToWall(5.3, ls[1].tempoEnv))).abs < 1e-6
+	}, "a take stamp follows the infinite clock");
+	assertClose.(map.at(3001) - map.at(3000), 0.6, "and past the stamped stretch keeps its tempo", 1e-3);
+	("stamp anchors:" + anchors.size).postln;
+}.value;
+
 (h[\report].() == 0).if { 0.exit } { 1.exit };
 )

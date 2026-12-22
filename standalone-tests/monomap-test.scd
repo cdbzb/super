@@ -1174,16 +1174,39 @@ assertClose.(elS.tempoMap.scaleBeats(0.5).scaleTempo(2).fromBeat(0, 1).timeAt(1)
 	}), "a FunctionMap inside an infinite chain is refused");
 	assert.(throws.({ fin.tempoMap = MapSeq.swing(1.5) }), "a beat -> beat groove alone is refused");
 
-	// a take recorded against it: its stamp is exact for stampSeconds, then keeps the tempo
+	// a take recorded against it: sampled for a given length, then on at its tempo
 	ls = pair.value { |l| l.add(0, tempoTrack: 1); l.add(4, tempoTrack: Tuple3(1.2, 2, \lin)) };
 	stamp = (list: ls[0].prClockSnapshot, tempoEnv: ls[0].tempoEnv, when: 5.3);
-	anchors = TakeArchive.prStampAnchors(stamp);
-	map = AnchorMap(anchors.collect(_[\beat]), anchors.collect(_[\src]), \beat, \sec);
-	assert.((8, 8.1 .. 390).every { |b|
+	anchors = TakeArchive.prStampPairs(stamp, 230);
+	map = AnchorMap(anchors[1], anchors[0], \beat, \sec);
+	assert.((8, 8.1 .. 380).every { |b|
 		(map.at(b) - (ls[1].beatToWall(b, ls[1].tempoEnv) - ls[1].beatToWall(5.3, ls[1].tempoEnv))).abs < 1e-6
-	}, "a take stamp follows the infinite clock");
-	assertClose.(map.at(3001) - map.at(3000), 0.6, "and past the stamped stretch keeps its tempo", 1e-3);
-	("stamp anchors:" + anchors.size).postln;
+	}, "stamp pairs follow the infinite clock");
+	assertClose.(map.at(3001) - map.at(3000), 0.6, "and past the end keep its tempo", 1e-3);
+
+	// as data, through a file
+	{
+		var path = PathName.tmp +/+ "monomap-data-test.txt";
+		var maps = [
+			chain, AffineMap.bs(1/3, 0.1), AnchorMap.bs([0, 1/3, 2], [0.1, 2/7, 3], \error, \carry),
+			AnchorMap([0, 1], [0, 1], \beat, MapFrame(\sec, 12.5)),
+			AnchorMap([0, 1], [0, 1], \beat, MapFrame(\sec, \absolute)),
+			MapSeq([AnchorMap.bs([0, 1], [0, 0.4]), AnchorMap.bs([0, 1], [0, 0.6])], 3)
+		];
+		var back;
+		maps.collect(_.asData).writeArchive(path);
+		back = Object.readArchive(path).collect { |d| MonoMap.fromData(d) };
+		File.delete(path);
+		maps.do { |m, i|
+			var b = back[i];
+			assert.((b.class == m.class) and: { b.fromFrame == m.fromFrame } and: { b.toFrame == m.toFrame }
+				and: { b.extendBelow == m.extendBelow } and: { b.extendAbove == m.extendAbove }
+				and: { (0, 0.05 .. 9).every { |x| (b.at(x) - m.at(x)).abs < 1e-12 } },
+				"asData round-trips % through a file".format(m.class))
+		};
+		assert.(throws.({ (MapSeq.swing(1.5) >> FunctionMap({ |x| x }, { |y| y })).asData }),
+			"a FunctionMap cannot be written as data")
+	}.value;
 }.value;
 
 (h[\report].() == 0).if { 0.exit } { 1.exit };

@@ -59,12 +59,19 @@ assert.(d[\midiEvents].isNil, "schema: stamp version has no notes (structural, n
 assert.(d[\recordedAgainst][\when] == 2, "schema: recordedAgainst.when preserved");
 assertClose.(d[\recordedAgainst][\start], 0.5, "schema: recordedAgainst.start preserved");
 assert.(d[\recordedAgainst][\latencyConvention] == \raw, "schema: \\raw latency convention");
-assertClose.(d[\anchors].first[\src], 0, "anchors: src 0 at the record-fire beat");
-assertClose.(d[\anchors].first[\beat], 2, "anchors: beats absolute-at-record (start at when)");
-assert.(d[\anchors].collect(_[\src]).differentiate.drop(1).every(_ > 0),
-	"anchors: src strictly increasing");
-assert.(d[\anchors].collect(_[\key]) == (0..d[\anchors].size - 1),
-	"anchors: keys are 0..n-1 at birth");
+assert.(d[\anchors].isNil, "schema: the clock is written, not samples of it");
+{
+	var clock = TakeArchive.listFromClock(d[\clock]);
+	var srcs, beats;
+	#srcs, beats = TakeArchive.prStampPairs((list: clock[0], tempoEnv: clock[1], when: 2));
+	assert.((0, 0.1 .. 20).every { |b|
+		(clock[0].beatToWall(b, clock[1]) - list.beatToWall(b, env)).abs < 1e-9
+	}, "clock: reads back as the list's own, tempoEnv included");
+	assertClose.(clock[0].t0, list.t0, "clock: t0 comes along");
+	assertClose.(srcs.first, 0, "pairs: src 0 at the record-fire beat");
+	assertClose.(beats.first, 2, "pairs: beats absolute-at-record (start at when)");
+	assert.(srcs.differentiate.drop(1).every(_ > 0), "pairs: src strictly increasing");
+}.value;
 
 // --------------------------------- in-memory vs disk-resolved playback equivalence
 ev = (type: \audioItem, item: name);
@@ -161,6 +168,53 @@ assertClose.(mig[\midiEvents].first[\srcStart], 1.5, "v1 read: srcStart = birth 
 assertClose.(mig[\midiEvents].first[\srcDur], 0.5, "v1 read: srcDur = birth dur");
 assert.(TakeArchive.read(name, 9, 0).isNil, "read: missing version returns nil");
 assert.(TakeArchive.loadStamp(name, 3).isNil, "loadStamp: nil when no stamp version exists");
+
+// ------------------------------------------------- an infinite clock, long takes
+{
+	var inf_ = EventList.new, dir = AudioItem.folder +/+ name, path = dir +/+ "3.wav";
+	var seconds = 420, f, w0, read, sf;
+	inf_.tempoMap = MapSeq.swing(1.5, 0.5) >> MapSeq.swing(1.5, 1) >> AffineMap.bs(0.5, 3);
+	w0 = inf_.beatToWall(1.3);
+	TakeArchive.writeStamp(name, 3, inf_.prRecordStamp((when: 1.3), nil));
+	assert.(TakeArchive.isStamp(TakeArchive.read(name, 3, 1)), "a clock version is a stamp");
+	assertClose.(TakeArchive.listFromClock(TakeArchive.read(name, 3, 1)[\clock])[0].beatToWall(5000.5),
+		inf_.beatToWall(5000.5), "an infinite clock is stored whole", 1e-6);
+	// a (silent) take longer than stampSeconds: read for its own length
+	File.mkdir(dir);
+	sf = SoundFile.new.headerFormat_("WAV").sampleFormat_("int16").sampleRate_(100).numChannels_(1);
+	assert.(sf.openWrite(path), "fixture take written");
+	sf.writeData(Signal.newClear(100 * seconds));
+	sf.close;
+	AudioItem.recordedMaps.removeAt(name.asSymbol, 3);
+	f = AudioItem.prSrcOffset(ev, inf_, 1.3, 3);
+	assert.((1.3, 1.4 .. 840).every { |b| (f.(b) - (inf_.beatToWall(b) - w0)).abs < 1e-6 },
+		"an infinite clock follows a % s take to its end".format(seconds));
+	assertClose.(AudioItem.prSrcEndBeat(ev, inf_, 1.3, 0, seconds, 3),
+		inf_.wallToBeat(w0 + seconds), "and finds its last beat", 1e-6);
+	v = AudioItem.repinRoundTrip(name, 3, 0.07);
+	assertClose.(AudioItem.prSrcOffset(ev, inf_, 1.3, 3).(700.3), inf_.beatToWall(700.3) - w0 + 0.07,
+		"repinRoundTrip keeps the clock", 1e-6);
+	// while the take is being recorded its length is unknown: nothing is cached
+	AudioItem.recordedMaps.removeAt(name.asSymbol, 3);
+	AudioItem.recorders[name.asSymbol] = (isRecording: true, path: path);
+	AudioItem.prStampMap(name, 3);
+	assert.(AudioItem.recordedMap(name, 3)[\map].isNil, "a take still recording caches no map");
+	AudioItem.recorders.removeAt(name.asSymbol);
+	AudioItem.prStampMap(name, 3);
+	assert.(AudioItem.recordedMap(name, 3)[\map].notNil, "a finished one does");
+	File.delete(path); File.delete(dir);
+}.value;
+
+// a triplet tempo map: its breakpoints miss any quarter-beat grid
+{
+	var trip = EventList.new, m = AnchorMap.bs([0, 1/3, 2/3, 1], [0, 0.5, 0.6, 1]).mq(8), f;
+	trip.tempoMap = m;
+	TakeArchive.writeStamp(name, 2, trip.prRecordStamp((when: 0), nil));
+	AudioItem.recordedMaps.removeAt(name.asSymbol, 2);
+	f = AudioItem.prSrcOffset(ev, trip, 0, 2);
+	assert.((0, 0.05 .. 8).every { |b| (f.(b) - trip.beatToWall(b)).abs < 1e-9 },
+		"a stamp is exact between the beats too");
+}.value;
 
 cleanup.();
 AudioItem.roundTripLatency = savedRt;

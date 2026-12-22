@@ -830,19 +830,28 @@ AudioItem {
 	}
 
 	// The take's record stamp as a map (item frame: beat 0 = the record event's
-	// fire beat, seconds from there, latency NOT included). Disk stamps already
-	// carry one; an in-memory stamp (this session's recording) is sampled once
-	// through the same serializer the disk form was written with
-	// (TakeArchive.prStampAnchors) and cached on the stamp, so both forms answer
-	// the same map.
+	// fire beat, seconds from there, latency NOT included). Stamps written before
+	// 2026-12-22 already carry one; any other holds the clock itself, sampled here
+	// once (TakeArchive.prStampPairs) and cached on the stamp. An infinite clock is
+	// sampled for the length of the take, so nothing is cached while it records.
 	*prStampMap { |itemName, takeNum|
-		var st = this.recordedMap(itemName, takeNum), a;
+		var st = this.recordedMap(itemName, takeNum), rec, path, open, seconds, map;
 		st.isNil.if { ^nil };
-		st[\map].isNil.if {
-			a = TakeArchive.prStampAnchors(st);
-			st[\map] = AnchorTempoMap(a.collect(_[\src]), a.collect(_[\beat]));
+		st[\map].notNil.if { ^st[\map] };
+		path = this.takePath(folder +/+ itemName, takeNum);
+		rec = recorders[itemName.asSymbol];
+		open = rec.notNil and: { rec.isRecording } and: {
+			rec.path.asString.basename == path.basename
 		};
-		^st[\map]
+		(open.not and: { File.exists(path) }).if {
+			SoundFile.use(path) { |f| seconds = f.duration };
+			// no frames yet: just stopped, its header not written back
+			((seconds ? 0) <= 0).if { seconds = nil; open = true }
+		};
+		// 2 s spare: the round trip, and a slice that ends just past the audio
+		map = AnchorTempoMap(*TakeArchive.prStampPairs(st, seconds !? (_ + 2)));
+		open.not.if { st[\map] = map };
+		^map
 	}
 
 	/* The stamp-axis beat of a FILE second (0 = the beat the record event fired

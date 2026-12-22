@@ -17,10 +17,11 @@
 // Owned here (not on RetuneItem) so AudioItem's record path can persist record-time
 // clock stamps and RetuneItem can persist analysis/edits through ONE path scheme and
 // version counter. v2 has no kind flag: a version with midiEvents is a tuning/edit
-// snapshot, one with only anchors + recordedAgainst is a record stamp — presence is
+// snapshot, one with only a clock (older: anchors) + recordedAgainst is a record stamp — presence is
 // the discriminator.
 TakeArchive {
-	classvar <>stampSeconds = 300;   // see prStampAnchors
+	// how much of an infinite clock to read for a take of unknown length
+	classvar <>stampSeconds = 300;
 	*folder { ^AudioItem.folder +/+ "_retune" }
 	*dir { |name, num| ^this.folder +/+ (name.asString ++ "_" ++ num.asString) }
 	*path { |name, num, v| ^this.dir(name, num) +/+ (v.asString ++ ".retune") }
@@ -72,12 +73,14 @@ TakeArchive {
 		^nil
 	}
 
-	// Persist a record-time clock stamp (EventList.prRecordStamp) as a v2 version:
-	// the composed beat->wall map is serialized INTO (src, beat) anchors — beats
-	// absolute-at-record, src = seconds into the take file (0 at the record event's
-	// fire beat), \raw latency convention (roundTrip stored in recordedAgainst, not
-	// baked into the anchors). Errors warn instead of throwing: a failed sidecar
-	// write must never abort the recording itself.
+	/* Persist a record-time clock stamp (EventList.prRecordStamp) as a v2 version.
+	   The clock itself is written (clockData), not samples of it: this runs as
+	   recording starts, when the take's length is unknown and a pause is costly.
+	   Readers sample it, once there is a take to measure (AudioItem.prStampMap).
+	   Versions written before 2026-12-22 hold sampled (src, beat) anchors instead;
+	   both load. \raw latency convention: roundTrip is stored in recordedAgainst,
+	   not baked in. Errors warn instead of throwing: a failed sidecar write must
+	   never abort the recording itself. */
 	*writeStamp { |name, num, stamp|
 		^try {
 			this.write(name, num, (
@@ -85,7 +88,7 @@ TakeArchive {
 				name: name.asString, num: num,
 				saved: Date.getDate.stamp,
 				sampleRate: Server.default.sampleRate ? 48000,
-				anchors: this.prStampAnchors(stamp),
+				clock: this.clockData(stamp[\list], stamp[\tempoEnv]),
 				anchorSource: \recordStamp,
 				recordedAgainst: (
 					when: stamp[\when] ? 0,
@@ -102,59 +105,79 @@ TakeArchive {
 			nil
 		}
 	}
-	// Sample the stamp's composed clock into anchor Events with stable fractional-
-	// capable keys. Grid: <= 0.25-beat steps (capped at ~2048 points) plus the exact
-	// tempoEnv breakpoints; linear interpolation between samples bounds the error on
-	// curved stretches well under a millisecond. One padding beat past all tempo
-	// structure makes the final segment's slope the carried tail tempo, so
-	// AnchorTempoMap's \carry extrapolation reproduces beatToWall beyond the map.
-	/* An infinite clock has no end, and the take's length is not known yet (this
-	   runs as recording starts). Its own breakpoints are stored for the next
-	   stampSeconds, which is exact; a closing 64-beat span then carries on at the
-	   clock's mean tempo, without the groove. */
-	*prStampAnchors { |stamp|
+	/* A list's clock as plain data (no objects, so the file outlives changes to
+	   the classes): base map or beatDur, t0, and the \tempoTrack multiplier's
+	   levels / times / curves. listFromClock answers [list, tempoEnv]. */
+	*clockData { |list, tempoEnv|
+		var d = (beatDur: list.beatDur, t0: list.t0 ? 0);
+		list.tempoMap !? { |m| d[\map] = m.asData };
+		tempoEnv !? { |e|
+			d[\env] = [e.levels.asArray, e.times.asArray, e.curves]
+		};
+		^d
+	}
+	*listFromClock { |d|
+		var list = EventList.new, env;
+		list.beatDur = d[\beatDur];
+		d[\map] !? { |m| list.tempoMap = MonoMap.fromData(m) };
+		list.prSetT0(d[\t0]);
+		d[\env] !? { |e| env = Env(e[0], e[1], e[2]) };
+		^[list, env]
+	}
+	/* The stamp's composed clock as [srcs, beats]: beats absolute-at-record, src =
+	   seconds from the record event's fire beat. The clock's own breakpoints and
+	   the tempoEnv's, plus a grid of <= 0.25-beat steps (capped at ~2048 points)
+	   where a tempoEnv can bend it: exact without one, well under a millisecond
+	   off on a ramp. One padding beat past all tempo structure makes the final
+	   segment's slope the carried tail tempo, so AnchorTempoMap's \carry
+	   reproduces beatToWall beyond the map. An infinite clock is read for
+	   `seconds` instead; a closing 64-beat span then carries its mean tempo. */
+	*prStampPairs { |stamp, seconds|
 		var sl = stamp[\list], env = stamp[\tempoEnv], sb0 = stamp[\when] ? 0;
 		var w0 = sl.beatToWall(sb0, env);
 		var clock = sl.tempoMap;
 		var infinite = clock.isKindOf(MonoMap) and: { clock.isKindOf(AnchorMap).not };
 		var mapEnd = (clock.isNil or: { infinite }).if({ 0 }, { clock.beatDomain.last });
 		var envEnd = env.notNil.if({ env.times.sum }, { 0 });
+		// an epoch from before the AnchorMap migration may still hold an old,
+		// possibly curved map: grid all of it
+		var gridEnd = (clock.isNil or: { clock.isKindOf(MonoMap) }).if { envEnd } { max(mapEnd, envEnd) };
 		var endBeat = max(mapEnd, envEnd).max(sb0 + 1) + 1;
-		var step = ((endBeat - sb0) / 2048).max(0.25);
-		var beats = Set[];
-		var sorted, out, last;
-		(sb0, sb0 + step .. endBeat).do { |b| beats.add(b) };
-		beats.add(endBeat);
-		env !? { ([0] ++ env.times.integrate).do { |b|
-			((b > sb0) and: { b < endBeat }).if { beats.add(b) }
-		} };
+		var beats, srcs, outBeats, last;
 		infinite.if {
-			last = sl.wallToBeat(w0 + stampSeconds, env).max(endBeat);
-			beats.addAll(clock.trim(sb0, last).xs + sb0);
-			beats.add(last + 64)
+			endBeat = sl.wallToBeat(w0 + (seconds ? stampSeconds), env).max(endBeat)
 		};
-		sorted = beats.asArray.sort;
-		out = List[];
-		last = nil;
-		sorted.do { |b|
+		beats = [sb0, endBeat];
+		(gridEnd > sb0).if {
+			beats = beats ++ (sb0, sb0 + ((gridEnd - sb0) / 2048).max(0.25) .. gridEnd)
+		};
+		clock.isKindOf(MonoMap).if { beats = beats ++ (clock.trim(sb0, endBeat).xs + sb0) };
+		env !? {
+			beats = beats ++ ([0] ++ env.times.integrate).select { |b| (b > sb0) and: { b < endBeat } }
+		};
+		infinite.if { beats = beats.add(endBeat + 64) };
+		srcs = Array(beats.size); outBeats = Array(beats.size);
+		beats.sort.do { |b|
 			(last.isNil or: { (b - last) > 1e-6 }).if {
-				out.add((key: out.size, src: sl.beatToWall(b, env) - w0, beat: b));
-				last = b;
+				srcs.add(sl.beatToWall(b, env) - w0);
+				outBeats.add(b);
+				last = b
 			}
 		};
-		^out.asArray
+		^[srcs, outBeats]
 	}
 	// Rebuild a playable stamp from the newest persisted version carrying a
 	// recordedAgainst block — the loaded form of AudioItem.recordedMaps entries:
-	// map-based (AnchorTempoMap over the serialized anchors, relative frame starting
-	// at the record-fire beat) instead of list+tempoEnv; AudioItem.prSrcOffset/
-	// prSrcEndBeat accept both forms. ^nil when nothing usable is on disk.
+	// list + tempoEnv, exactly as recorded, from a written clock; map-based
+	// (AnchorTempoMap over the serialized anchors, relative frame starting at the
+	// record-fire beat) from an older version. AudioItem.prSrcOffset/prSrcEndBeat
+	// accept both forms. ^nil when nothing usable is on disk.
 	// Is version `d` a record-time stamp? Beat-marked versions also carry anchors
 	// (anchorSource: \beatMark), and must never be adopted as the record clock.
 	// Versions written before anchorSource existed are stamps by construction.
 	*isStamp { |d|
 		^d[\recordedAgainst].notNil
-		and: { (d[\anchors] ? []).size >= 2 }
+		and: { d[\clock].notNil or: { (d[\anchors] ? []).size >= 2 } }
 		and: { (d[\anchorSource] ? \recordStamp) == \recordStamp }
 	}
 	// ---- marks: beat-marked anchor sets (TakeGui's w / W). A marks version is
@@ -248,9 +271,14 @@ TakeArchive {
 			var found = this.latestWhere(name, num, { |d| this.isStamp(d) });
 			found !? {
 				var d = found[1], ra = d[\recordedAgainst];
+				var clock = d[\clock] !? { |c| this.listFromClock(c) };
 				(
-					map: AnchorTempoMap(
-						d[\anchors].collect(_[\src]), d[\anchors].collect(_[\beat])),
+					list: clock !? { clock[0] },
+					tempoEnv: clock !? { clock[1] },
+					map: clock.isNil.if {
+						AnchorTempoMap(
+							d[\anchors].collect(_[\src]), d[\anchors].collect(_[\beat]))
+					},
 					when: ra[\when] ? 0,
 					start: ra[\start] ? 0,
 					latency: ra[\latency],
@@ -449,7 +477,7 @@ AbstractRetune : AbstractMidiEvents {
 			saved: Date.getDate.stamp,
 			midiEvents: evts, smoothed: src.smoothed, conf: src.conf,
 			analysisHop: src.analysisHop, sampleRate: src.sampleRate, scale: src.scale,
-			anchors: src.anchors, anchorSource: src.anchorSource,
+			anchors: src.anchors, clock: src.clock, anchorSource: src.anchorSource,
 			recordedAgainst: src.recordedAgainst
 		));
 		("Retune: saved split-take % (% notes) -> %".format(
@@ -472,7 +500,7 @@ RetuneItem : AbstractRetune {
 	var <>analysisHop, <>sampleRate, <>scale;
 	// v2 provenance carried through load -> save (retune-project.md §2e): the src<->beat
 	// warp anchors, where they came from, and the record-time stamp scalars
-	var <>anchors, <>anchorSource, <>recordedAgainst;
+	var <>anchors, <>clock, <>anchorSource, <>recordedAgainst;
 	var ready = false, pending, <currentTake;   // index of the loaded split-take
 
 	*new { |take| ^super.new.prInit(take) }
@@ -493,7 +521,7 @@ RetuneItem : AbstractRetune {
 			("RetuneItem: migrated legacy cache -> %/0.retune".format(dir.basename)).postln;
 		};
 		// newest-first scan: notes load from the newest version that HAS them (a
-		// record-time stamp version has anchors but no notes and must not shadow an
+		// record-time stamp version has a clock (or anchors) but no notes and must not shadow an
 		// older edit); anchors/provenance carry from the newest record stamp
 		// (isStamp — beat-marked versions are not RetuneItem's business).
 		latest = this.splitTakes - 1;
@@ -502,8 +530,9 @@ RetuneItem : AbstractRetune {
 				latest.forBy(0, -1) { |v|
 					var d = TakeArchive.read(name, num, v);
 					d.notNil.if {
-						(anchors.isNil and: { TakeArchive.isStamp(d) }).if {
+						(recordedAgainst.isNil and: { TakeArchive.isStamp(d) }).if {
 							anchors = d[\anchors];
+							clock = d[\clock];
 							anchorSource = d[\anchorSource];
 							recordedAgainst = d[\recordedAgainst];
 						};
@@ -511,7 +540,7 @@ RetuneItem : AbstractRetune {
 							this.prLoad(d);
 							noteVersion = v;
 						};
-						(anchors.notNil and: { noteVersion.notNil }).if { break.value };
+						(recordedAgainst.notNil and: { noteVersion.notNil }).if { break.value };
 					};
 				};
 			};

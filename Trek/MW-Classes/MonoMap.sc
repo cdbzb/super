@@ -131,6 +131,30 @@ MonoMap {
 	/* An AffineMap or an AnchorMap equal to this map on [lo, hi]. Its ends carry:
 	   trim checks the bounds and restores the policies. */
 	prFiniteOver { |lo, hi| ^this.subclassResponsibility(thisMethod) }
+	/* The map as nested Arrays of Symbols and numbers, for files: an archived
+	   object is tied to today's instance variables, this is not. nil stands for
+	   an unset origin. FunctionMaps have no such form. fromData reads it back. */
+	asData {
+		Error("%.asData: only maps made of anchors and lines can be written"
+			.format(this.class)).throw
+	}
+	prFrameData { ^[fromFrame, toFrame].collect { |f| [f.dimension, f.origin] } }
+	*fromData { |data|
+		var kind = data[0], frames, ends;
+		(kind == \chain).if { ^ComposedMap(data[1].collect { |d| MonoMap.fromData(d) }) };
+		frames = data[3].collect { |f| MapFrame(f[0], f[1]) };
+		ends = data[4];
+		^switch(kind)
+			{ \affine } { AffineMap(data[1], data[2], frames[0], frames[1]) }
+			{ \anchors } { AnchorMap(data[1], data[2], frames[0], frames[1], ends[0], ends[1]) }
+			{ \seq } {
+				MapSeq(data[1].collect { |d| MonoMap.fromData(d) },
+					(data[2] == \inf).if { inf } { data[2] },
+					frames[0], frames[1], ends[0], ends[1])
+			}
+			{ Error("MonoMap.fromData: unknown kind %".format(kind)).throw }
+	}
+
 	/* built from lines and anchors alone, so every lookup is a bounded search and
 	   none can call back into a list: what an EventList clock may be */
 	prIsPiecewise { ^false }
@@ -379,6 +403,7 @@ AffineMap : MonoMap {
 		};
 		^AnchorMap([lo, hi], [this.at(lo), this.at(hi)], fromFrame, toFrame, \carry, \carry)
 	}
+	asData { ^[\affine, scale, offset, this.prFrameData] }
 	prFiniteOver { |lo, hi| ^this }
 	prIsPiecewise { ^true }
 	// output-side arithmetic folds into the coefficients
@@ -1017,6 +1042,7 @@ AnchorMap : MonoMap {
 		((below == extendBelow) and: { above == extendAbove }).if { ^this };
 		^AnchorMap(xs, ys, fromFrame, toFrame, below, above)
 	}
+	asData { ^[\anchors, xs, ys, this.prFrameData, [extendBelow, extendAbove]] }
 	prFiniteOver { |lo, hi| ^this.prWithPolicies(\carry, \carry) }
 	prIsPiecewise { ^true }
 
@@ -1720,6 +1746,7 @@ ComposedMap : MonoMap {
 		};
 		^lo !? { [lo, hi] }
 	}
+	asData { ^[\chain, maps.collect(_.asData)] }
 	prIsPiecewise { ^maps.every(_.prIsPiecewise) }
 	// x through the first n links, and back again
 	prThrough { |x, n| n.do { |j| x = maps[j].at(x) }; ^x }
@@ -1976,6 +2003,11 @@ MapSeq : MonoMap {
 	}
 
 	domain { ^(repeats == inf).if { nil } { [0, repeats * cycleIn] } }
+	// inf is written as a Symbol: a text archive has no reliable spelling for it
+	asData {
+		^[\seq, cells.collect(_.asData), (repeats == inf).if { \inf } { repeats },
+			this.prFrameData, [extendBelow, extendAbove]]
+	}
 	prIsPiecewise { ^cells.every(_.prIsPiecewise) }
 	/* Whole cycles covering [lo, hi], as anchors. trim on a cell turns one that
 	   only bakes over a finite range (it holds an infinite MapSeq) into anchors;

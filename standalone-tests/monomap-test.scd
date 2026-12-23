@@ -428,6 +428,25 @@ assert.(ch.bake.isKindOf(AnchorMap), "a curved map bakes in a chain like any Anc
 assert.(h[\maxErrOver].(0, 5, { |t| (ch.bake.at(t) - ch.at(t)).abs }, 200) < 1e-9,
 	"baked curved chain is value-identical");
 assert.(throws.({ m5.curve(1, 0) }), "curve rejects oversample < 1");
+// cyclic: the loop point of a repeated cell carries one slope. The second cell
+// is steep enough that the monotone clamp lowers one end tangent and not the other.
+[
+	AnchorMap.bb([0, 1, 2], [0, 1.3, 2]),
+	AnchorMap.bb([0, 1, 2, 3], [0, 0.1, 2, 2.2]),
+	AnchorMap.bb([0, 1, 2, 3], [0, 0.05, 1, 3])
+].do { |cell|
+	var n = 512, len = cell.xs.last, e = 1e-4;
+	var slopes = { |m| [(m.at(len) - m.at(len - e)) / e, (m.at(len + e) - m.at(len)) / e] };
+	var plain = slopes.(cell.curve(1, n).mq(inf));
+	var cyc = cell.curve(1, n, cyclic: true);
+	var looped = slopes.(cyc.mq(inf));
+	assert.((plain[0] - plain[1]).abs > 0.05, "plain curve jumps at the loop point (got %)".format(plain));
+	assert.((looped[0] - looped[1]).abs < 0.02, "cyclic curve does not (got %)".format(looped));
+	assert.(cyc.ys.differentiate.drop(1).every(_ > 0), "cyclic curve stays strictly monotone");
+	assertArr.(cell.xs.collect { |x| cyc.at(x) }, cell.ys, "cyclic curve keeps the anchors", 1e-12)
+};
+assertArr.(AnchorMap.bb([0, 2], [0, 3]).curve(cyclic: true).ys, (0 .. 32) * (3 / 32),
+	"cyclic curve of a single span stays linear", 1e-12);
 
 // ---- quantize ----
 q0 = m5.quantize(0);

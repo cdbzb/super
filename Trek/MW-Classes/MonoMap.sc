@@ -729,8 +729,10 @@ AnchorMap : MonoMap {
 
 	// Sample a monotone cubic Hermite curve with `oversample` segments per span.
 	// Fritsch-Carlson tangent clamping preserves monotonicity. Original anchors
-	// stay exact; `amount` blends linear (0) to curved (1).
-	curve { |amount = 1, oversample = 32|
+	// stay exact; `amount` blends linear (0) to curved (1). `cyclic` gives both
+	// ends one shared slope, for a cell that repeats: cell.curve(cyclic: true).mq(inf)
+	// has no tempo jump at the loop point (amount < 1 leaves part of it).
+	curve { |amount = 1, oversample = 32, cyclic = false|
 		var n = xs.size, m, bs, ts;
 		(oversample.isNumber.not
 			or: { oversample.asInteger != oversample }
@@ -741,7 +743,7 @@ AnchorMap : MonoMap {
 		(amount == 0).if {
 			^AnchorMap(xs, ys, fromFrame, toFrame, extendBelow, extendAbove)
 		};
-		m = this.prMonotoneTangents(xs, ys);
+		m = this.prMonotoneTangents(xs, ys, cyclic);
 		bs = Array(((n - 1) * oversample) + 1);
 		ts = Array(((n - 1) * oversample) + 1);
 		(n - 1).do { |k|
@@ -1589,13 +1591,15 @@ AnchorMap : MonoMap {
 	}
 	// per-node tangents dy/dx with the Fritsch-Carlson monotonicity clamp:
 	// keeps the interpolant increasing, so tempo can never go negative
-	prMonotoneTangents { |x, y|
+	prMonotoneTangents { |x, y, cyclic = false|
 		var dx = x.differentiate.drop(1).collect { |i| max(i.abs, 1e-9) };
 		var d = y.differentiate.drop(1) / dx;   // secant slopes, size n-1
 		var n = x.size;
 		var m = [d[0]];
 		(n - 2).do { |i| m = m.add((d[i] + d[i + 1]) * 0.5) };
 		m = m.add(d.last);
+		// the end meets the start: average the slopes across the seam
+		cyclic.if { m[0] = (d[0] + d.last) * 0.5; m[n - 1] = m[0] };
 		(n - 1).do { |k|
 			(d[k] == 0).if
 				{ m[k] = 0; m[k + 1] = 0 }
@@ -1610,6 +1614,9 @@ AnchorMap : MonoMap {
 					}
 				}
 		};
+		// The clamp may have lowered one end only. Lowering a tangent never breaks
+		// monotonicity, so both ends take the smaller.
+		cyclic.if { m[0] = min(m[0], m[n - 1]); m[n - 1] = m[0] };
 		^m
 	}
 
